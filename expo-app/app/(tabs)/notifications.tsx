@@ -6,13 +6,18 @@ import {
   Image,
   ActivityIndicator,
   Pressable,
-  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Bell, MessageCircle, Hand } from "lucide-react-native";
+import { Bell, MessageCircle } from "lucide-react-native";
 import { useRouter } from "expo-router";
 import { apiFetch, apiGet, apiPatch, apiPost } from "../../src/api";
-import { formatRelativeTr } from "../../src/lib/time";
+import { useUser } from "../../src/context/UserContext";
+import { useI18n } from "../../src/i18n";
+import { translateNotificationAction } from "../../src/i18n/profileOptionTranslations";
+import { formatRelativeTime } from "../../src/lib/time";
+import { openProfile } from "../../src/lib/openProfile";
+import { optimizeImageUrl } from "../../src/lib/imageUrl";
+import { ListRowSkeleton } from "../../src/components/Skeleton";
 
 type NotificationRow = {
   id: string;
@@ -25,6 +30,8 @@ type NotificationRow = {
 
 export default function NotificationsScreen() {
   const router = useRouter();
+  const { user, showToast } = useUser();
+  const { t, lang } = useI18n();
   const [rows, setRows] = useState<NotificationRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [replyingId, setReplyingId] = useState<string | null>(null);
@@ -37,10 +44,15 @@ export default function NotificationsScreen() {
         const list = await apiGet<NotificationRow[]>("/api/notifications");
         if (cancelled) return;
         setRows(list);
-        await apiPatch("/api/notifications/read", {});
-        void apiFetch("/api/notifications/unread-count");
-      } catch {
-        /* ignore */
+        await apiPatch("/api/notifications/read", {}).catch(() => undefined);
+        void apiFetch("/api/notifications/unread-count").catch(() => undefined);
+      } catch (err) {
+        if (!cancelled) {
+          showToast(
+            err instanceof Error ? err.message : t("common.error"),
+            "error"
+          );
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -51,7 +63,7 @@ export default function NotificationsScreen() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [showToast]);
 
   const handleReply = async (actorId: string) => {
     setReplyingId(actorId);
@@ -62,8 +74,8 @@ export default function NotificationsScreen() {
       if (res.thread_id) {
         router.push(`/chat/${res.thread_id}` as any);
       }
-    } catch {
-      Alert.alert("Hata", "Sohbet başlatılamadı.");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t("common.error"), "error");
     } finally {
       setReplyingId(null);
     }
@@ -72,38 +84,39 @@ export default function NotificationsScreen() {
   return (
     <SafeAreaView className="flex-1 bg-zinc-950">
       <View className="px-5 pt-3 pb-4">
-        <Text className="text-2xl font-black text-white">Bildirimler</Text>
+        <Text className="text-2xl font-black text-white">{t("notif.title")}</Text>
+        <Text className="text-xs text-zinc-500 mt-0.5">{t("notif.subtitle")}</Text>
       </View>
 
       {loading ? (
-        <View className="flex-1 items-center justify-center">
-          <ActivityIndicator size="large" color="#8b5cf6" />
-        </View>
+        <ListRowSkeleton count={5} />
       ) : (
         <FlatList
           data={rows}
           keyExtractor={(item) => item.id}
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 24 }}
           ListEmptyComponent={
-            <View className="py-20 items-center">
-              <View className="h-16 w-16 items-center justify-center rounded-full bg-zinc-900 mb-3">
-                <Bell size={28} color="#52525b" />
+            <View className="py-24 items-center px-6">
+              <View className="h-16 w-16 items-center justify-center rounded-full bg-zinc-900 border border-zinc-800 mb-3">
+                <Bell size={28} color="#71717a" />
               </View>
-              <Text className="text-zinc-500 text-base">Bildiriminiz bulunmuyor</Text>
+              <Text className="text-white text-base font-bold">{t("notif.emptyTitle")}</Text>
+              <Text className="text-zinc-500 text-xs mt-1 text-center">
+                {t("notif.emptySub")}
+              </Text>
             </View>
           }
           renderItem={({ item }) => {
             const isWave = item.action.includes("el salladı");
+            const av = optimizeImageUrl(item.actor_avatar, "avatar");
             return (
               <View className="flex-row items-center gap-3 py-3.5 border-b border-zinc-900">
                 <Pressable
-                  onPress={() => {
-                    if (item.actor_id) router.push(`/profile/${item.actor_id}` as any);
-                  }}
+                  onPress={() => openProfile(router, user?.id, item.actor_id)}
                 >
-                  {item.actor_avatar ? (
+                  {av ? (
                     <Image
-                      source={{ uri: item.actor_avatar }}
+                      source={{ uri: av }}
                       className="h-12 w-12 rounded-full bg-zinc-800"
                     />
                   ) : (
@@ -117,20 +130,18 @@ export default function NotificationsScreen() {
 
                 <Pressable
                   className="flex-1"
-                  onPress={() => {
-                    if (item.actor_id) router.push(`/profile/${item.actor_id}` as any);
-                  }}
+                  onPress={() => openProfile(router, user?.id, item.actor_id)}
                 >
                   <Text className="text-sm text-zinc-200">
-                    <Text className="font-bold text-white">{item.actor_name || "Biri"}</Text>{" "}
-                    {item.action}
+                    <Text className="font-bold text-white">{item.actor_name || t("common.someone")}</Text>{" "}
+                    {translateNotificationAction(item.action, lang, t)}
                   </Text>
                   <Text className="text-xs text-zinc-500 mt-1">
-                    {formatRelativeTr(item.created_at)}
+                    {formatRelativeTime(item.created_at, lang)}
                   </Text>
                 </Pressable>
 
-                {item.actor_id && (
+                {item.actor_id && item.actor_id !== user?.id && (
                   <Pressable
                     onPress={() => handleReply(item.actor_id!)}
                     disabled={replyingId === item.actor_id}
@@ -150,7 +161,7 @@ export default function NotificationsScreen() {
                             isWave ? "text-violet-300" : "text-zinc-300"
                           }`}
                         >
-                          Yanıtla
+                          {t("notif.reply")}
                         </Text>
                       </>
                     )}

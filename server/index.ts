@@ -1,6 +1,7 @@
 import express from "express";
 import path from "path";
 import fs from "fs/promises";
+import { fileURLToPath } from "url";
 import { randomUUID } from "crypto";
 import cors from "cors";
 import session from "express-session";
@@ -12,9 +13,13 @@ import { put } from "@vercel/blob";
 import dotenv from "dotenv";
 import jwt from "jsonwebtoken";
 import { v2 as cloudinary } from "cloudinary";
-import { pool, initSchema } from "./db.js";
+import { pool, initSchema, getAppSettings, SUPER_ADMIN_EMAIL, isOwnerAdminEmail } from "./db.js";
+import { createAdminRouter } from "./adminRoutes.js";
 import type { Request, Response, NextFunction } from "express";
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.resolve(__dirname, "../.env") });
 dotenv.config();
 
 const JWT_SECRET = process.env.JWT_SECRET || process.env.SESSION_SECRET || "dambul-jwt-secret-change-in-prod";
@@ -66,11 +71,11 @@ function isCloudinaryReady(): boolean {
 
 function publicBaseUrl(req: Request): string {
   const forwarded = req.headers["x-forwarded-proto"];
+  const host = req.get("host") || `localhost:${API_PORT}`;
+  const isRenderOrHttpsHost = host.endsWith(".onrender.com") || host.endsWith(".vercel.app");
   const proto =
     (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(",")[0]?.trim() ||
-    req.protocol ||
-    "http";
-  const host = req.get("host") || `localhost:${API_PORT}`;
+    (isRenderOrHttpsHost ? "https" : req.protocol || "http");
   return `${proto}://${host}`;
 }
 
@@ -83,28 +88,135 @@ function isLoopbackUrl(url: string): boolean {
   }
 }
 
+function isAllowedMobileRedirect(uri: string): boolean {
+  return /^(dambul|exp|exps|https?):\/\//i.test(uri.trim());
+}
+
 function getGoogleCallbackUrl(req?: Request, mobile = false): string {
-  const configuredCallbackUrl = process.env.GOOGLE_CALLBACK_URL;
+  const configuredCallbackUrl = process.env.GOOGLE_CALLBACK_URL?.trim();
   if (mobile) {
+    if (configuredCallbackUrl && configuredCallbackUrl.startsWith("https://")) {
+      return configuredCallbackUrl;
+    }
+    if (req) {
+      const base = publicBaseUrl(req);
+      if (base.startsWith("https://") && !isLoopbackUrl(base)) {
+        return `${base}/api/auth/google/callback`;
+      }
+    }
     return configuredCallbackUrl || "https://dambul.onrender.com/api/auth/google/callback";
   }
-  if (req && isLoopbackUrl(`${req.protocol}://${req.hostname}`)) {
-    return `http://localhost:${API_PORT}/api/auth/google/callback`;
-  }
-  if (configuredCallbackUrl) {
-    return configuredCallbackUrl;
-  }
   if (req) {
-    return `${publicBaseUrl(req)}/api/auth/google/callback`;
+    const base = publicBaseUrl(req);
+    if (isLoopbackUrl(base)) {
+      return `http://localhost:${API_PORT}/api/auth/google/callback`;
+    }
+    return configuredCallbackUrl || `${base}/api/auth/google/callback`;
   }
   return configuredCallbackUrl || CALLBACK_URL;
 }
 
 function getFrontendOrigin(req?: Request): string {
-  if (req && isLoopbackUrl(`${req.protocol}://${req.hostname}`)) {
+  const queryOrigin = typeof req?.query?.frontend_origin === "string" ? req.query.frontend_origin.trim() : "";
+  if (queryOrigin && /^https?:\/\/[^/\s]+/i.test(queryOrigin)) {
+    try {
+      return new URL(queryOrigin).origin;
+    } catch {
+      /* ignore */
+    }
+  }
+  const headerOrigin = typeof req?.headers?.origin === "string" ? req.headers.origin.trim() : "";
+  if (headerOrigin && /^https?:\/\/[^/\s]+/i.test(headerOrigin)) {
+    try {
+      return new URL(headerOrigin).origin;
+    } catch {
+      /* ignore */
+    }
+  }
+  const referer = req?.headers?.referer;
+  if (referer) {
+    try {
+      const refOrigin = new URL(referer).origin;
+      if (refOrigin && (!req || refOrigin !== publicBaseUrl(req))) {
+        return refOrigin;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  if (req && isLoopbackUrl(publicBaseUrl(req))) {
     return "http://localhost:5173";
   }
+  if (process.env.FRONTEND_ORIGIN) {
+    return process.env.FRONTEND_ORIGIN.replace(/\/+$/, "");
+  }
+  if (req) {
+    return publicBaseUrl(req);
+  }
   return FRONTEND_ORIGIN;
+}
+
+type ServerImageVariant = "pin" | "avatar" | "card" | "detail";
+const IMAGE_VARIANTS: Record<ServerImageVariant, { w: number; q: number; cloudQ: string }> = {
+  pin: { w: 112, q: 60, cloudQ: "auto:low" },
+  avatar: { w: 160, q: 62, cloudQ: "auto:low" },
+  card: { w: 480, q: 65, cloudQ: "auto:low" },
+  detail: { w: 720, q: 68, cloudQ: "auto:low" },
+};
+
+function optimizeServerImageUrl(
+  url: string | null | undefined,
+  variant: ServerImageVariant = "card"
+): string | null {
+  if (!url) return null;
+  const spec = IMAGE_VARIANTS[variant];
+  try {
+    if (url.includes("images.unsplash.com/")) {
+      const parsed = new URL(url);
+      parsed.searchParams.set("w", String(spec.w));
+      parsed.searchParams.set("q", String(spec.q));
+      parsed.searchParams.set("auto", "format");
+      parsed.searchParams.set("fm", "webp");
+      parsed.searchParams.set("fit", "crop");
+      return parsed.toString();
+    }
+    if (url.includes("res.cloudinary.com/") && url.includes("/upload/")) {
+      const stripped = url.replace(/\/upload\/(?:f_auto|q_[^/,]+|w_\d+|c_[^/,]+)(?:,[^/]+)*\//, "/upload/");
+      return stripped.replace(
+        "/upload/",
+        `/upload/f_auto,q_${spec.cloudQ},w_${spec.w},c_limit/`
+      );
+    }
+    if (url.includes("googleusercontent.com/") && /=s\d+-c/.test(url)) {
+      return url.replace(/=s\d+-c/, `=s${spec.w}-c`);
+    }
+  } catch {
+    return url;
+  }
+  return url;
+}
+
+const CATEGORY_EMOJI_MAP: Record<string, string> = {
+  coffee: "☕",
+  music: "🎸",
+  sport: "🏃",
+  art: "🎨",
+  food: "🍽️",
+  beach: "🌊",
+  nightlife: "🌙",
+  party: "🎉",
+  chat: "💬",
+  drink: "🍻",
+  game: "🎮",
+  love: "❤️",
+  general: "🔥",
+};
+
+function resolveVibeEmoji(emoji?: string | null, category?: string | null): string {
+  const trimmed = typeof emoji === "string" ? emoji.trim() : "";
+  if (trimmed) return Array.from(trimmed).slice(0, 4).join("");
+  if (category && CATEGORY_EMOJI_MAP[category]) return CATEGORY_EMOJI_MAP[category];
+  return "🔥";
 }
 
 async function persistImageBuffer(
@@ -127,9 +239,9 @@ async function persistImageBuffer(
             {
               folder: "dambull",
               resource_type: "image",
-              format: "jpg",
+              format: "webp",
               transformation: [
-                { width: 1600, height: 1600, crop: "limit", quality: "auto:good" },
+                { width: 720, height: 900, crop: "limit", quality: "auto:low", fetch_format: "auto" },
               ],
             },
             (err, uploaded) => {
@@ -194,6 +306,16 @@ export type DbUser = {
   birth_date: string | null;
   extra_photos: unknown;
   abstract_qa: unknown;
+  role?: string;
+  is_verified?: boolean;
+  is_banned?: boolean;
+  ban_reason?: string | null;
+  is_dummy?: boolean;
+  password_hash?: string | null;
+  read_receipts_enabled?: boolean;
+  free_now_until?: Date | string | null;
+  free_now_activity?: string | null;
+  last_active_at?: Date | null;
   created_at: Date;
   updated_at: Date;
 };
@@ -233,12 +355,21 @@ function publicUser(u: DbUser) {
     extra_photos: u.extra_photos,
     abstract_qa: u.abstract_qa,
     email: u.email,
+    role: u.role || "user",
+    is_verified: Boolean(u.is_verified),
+    is_banned: Boolean(u.is_banned),
+    read_receipts_enabled: u.read_receipts_enabled !== false,
+    free_now_until: u.free_now_until || null,
+    free_now_activity: u.free_now_activity || null,
   };
 }
 
 function publicOtherUser(u: DbUser) {
-  const { google_id: _g, email: _e, ...rest } = u;
-  return rest;
+  const { google_id: _g, email: _e, password_hash: _ph, ban_reason: _br, ...rest } = u;
+  return {
+    ...rest,
+    is_verified: Boolean(u.is_verified),
+  };
 }
 
 function sortPair(a: string, b: string): [string, string] {
@@ -272,8 +403,78 @@ passport.deserializeUser(async (id: string, done) => {
   }
 });
 
-const clientId = process.env.google_oauth_client_id || process.env.GOOGLE_CLIENT_ID;
-const clientSecret = process.env.google_oauth_client_secret || process.env.GOOGLE_CLIENT_SECRET;
+const clientId = (process.env.GOOGLE_CLIENT_ID || process.env.google_oauth_client_id || "").trim();
+const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || process.env.google_oauth_client_secret || "").trim();
+
+async function upsertGoogleUser(params: {
+  googleId: string;
+  email: string | null;
+  name: string;
+  avatar: string | null;
+}): Promise<DbUser> {
+  const { googleId, email, name, avatar } = params;
+  const ownerAdmin = isOwnerAdminEmail(email);
+  const existing = await pool.query("SELECT * FROM users WHERE google_id = $1 LIMIT 1", [googleId]);
+  if (existing.rows[0]) {
+    await pool.query(
+      `UPDATE users
+       SET email = COALESCE($1, email),
+           name = COALESCE(NULLIF(name, ''), $2),
+           avatar_url = COALESCE(avatar_url, $3),
+           role = CASE WHEN $5::boolean THEN 'admin' ELSE role END,
+           is_verified = CASE WHEN $5::boolean THEN TRUE ELSE is_verified END,
+           last_active_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $4`,
+      [email, name, avatar, existing.rows[0].id, ownerAdmin]
+    );
+    const u = await pool.query("SELECT * FROM users WHERE id = $1", [existing.rows[0].id]);
+    await pool.query(
+      `INSERT INTO user_profiles (user_id, preferred_gender) VALUES ($1, 'everyone') ON CONFLICT (user_id) DO NOTHING`,
+      [u.rows[0].id]
+    );
+    return rowToUser(u.rows[0]);
+  }
+
+  if (email) {
+    const byEmail = await pool.query(
+      `SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND is_dummy = FALSE LIMIT 1`,
+      [email]
+    );
+    if (byEmail.rows[0]) {
+      const existingRow = byEmail.rows[0];
+      await pool.query(
+        `UPDATE users
+         SET google_id = $1,
+             name = COALESCE(NULLIF(name, ''), $2),
+             avatar_url = COALESCE(avatar_url, $3),
+             role = CASE WHEN $5::boolean THEN 'admin' ELSE role END,
+             is_verified = CASE WHEN $5::boolean THEN TRUE ELSE is_verified END,
+             last_active_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $4`,
+        [googleId, name, avatar, existingRow.id, ownerAdmin]
+      );
+      const u = await pool.query("SELECT * FROM users WHERE id = $1", [existingRow.id]);
+      await pool.query(
+        `INSERT INTO user_profiles (user_id, preferred_gender) VALUES ($1, 'everyone') ON CONFLICT (user_id) DO NOTHING`,
+        [u.rows[0].id]
+      );
+      return rowToUser(u.rows[0]);
+    }
+  }
+
+  const ins = await pool.query(
+    `INSERT INTO users (google_id, email, name, avatar_url, role, is_verified)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+    [googleId, email, name, avatar, ownerAdmin ? "admin" : "user", ownerAdmin]
+  );
+  await pool.query(
+    `INSERT INTO user_profiles (user_id, preferred_gender) VALUES ($1, 'everyone') ON CONFLICT (user_id) DO NOTHING`,
+    [ins.rows[0].id]
+  );
+  return rowToUser(ins.rows[0]);
+}
 
 if (clientId && clientSecret) {
   passport.use(
@@ -285,30 +486,13 @@ if (clientId && clientSecret) {
       },
       async (_accessToken, _refreshToken, profile, done) => {
         try {
-          const googleId = profile.id;
-          const email = profile.emails?.[0]?.value ?? null;
-          const name = profile.displayName || profile.name?.givenName || "Kullanıcı";
-          const avatar = profile.photos?.[0]?.value ?? null;
-
-          const existing = await pool.query("SELECT * FROM users WHERE google_id = $1", [googleId]);
-          if (existing.rows[0]) {
-            await pool.query(
-              `UPDATE users SET email = COALESCE($1, email), name = $2, avatar_url = COALESCE($3, avatar_url), updated_at = NOW() WHERE google_id = $4`,
-              [email, name, avatar, googleId]
-            );
-            const u = await pool.query("SELECT * FROM users WHERE google_id = $1", [googleId]);
-            return done(null, rowToUser(u.rows[0]));
-          }
-
-          const ins = await pool.query(
-            `INSERT INTO users (google_id, email, name, avatar_url) VALUES ($1, $2, $3, $4) RETURNING *`,
-            [googleId, email, name, avatar]
-          );
-          await pool.query(
-            `INSERT INTO user_profiles (user_id, preferred_gender) VALUES ($1, 'everyone') ON CONFLICT (user_id) DO NOTHING`,
-            [ins.rows[0].id]
-          );
-          return done(null, rowToUser(ins.rows[0]));
+          const user = await upsertGoogleUser({
+            googleId: profile.id,
+            email: profile.emails?.[0]?.value ?? null,
+            name: profile.displayName || profile.name?.givenName || "Kullanıcı",
+            avatar: profile.photos?.[0]?.value ?? null,
+          });
+          return done(null, user);
         } catch (err) {
           return done(err as Error);
         }
@@ -321,12 +505,20 @@ const app = express();
 app.set("trust proxy", 1);
 app.use(
   cors({
-    origin: (origin, callback) => callback(null, true),
+    origin: (_origin, callback) => callback(null, true),
     credentials: true,
+    methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"],
   })
 );
 app.use(express.json({ limit: "8mb" }));
-app.use("/uploads", express.static(path.join(process.cwd(), "uploads")));
+app.use(
+  "/uploads",
+  express.static(path.join(process.cwd(), "uploads"), {
+    maxAge: "30d",
+    immutable: true,
+  })
+);
 app.use(
   session({
     name: "dambul.sid",
@@ -365,37 +557,86 @@ async function resolveTokenUser(req: Request, _res: Response, next: NextFunction
 
 app.use(resolveTokenUser);
 
+const lastActiveCache = new Map<string, number>();
+
 function requireLogin(req: Request, res: Response, next: NextFunction) {
   if (!req.user) return res.status(401).json({ error: "Giriş gerekli" });
+  if (req.user.is_banned) {
+    return res.status(403).json({
+      error: req.user.ban_reason
+        ? `Hesabınız askıya alındı: ${req.user.ban_reason}`
+        : "Hesabınız askıya alınmıştır.",
+    });
+  }
+  // En fazla 5 dakikada bir last_active_at yaz (gereksiz DB yükünü önle)
+  const now = Date.now();
+  const prev = lastActiveCache.get(req.user.id) ?? 0;
+  if (now - prev > 5 * 60 * 1000) {
+    lastActiveCache.set(req.user.id, now);
+    pool.query(`UPDATE users SET last_active_at = NOW() WHERE id = $1`, [req.user.id]).catch(() => undefined);
+  }
   next();
 }
+
+function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  if (!req.user) return res.status(401).json({ error: "Yönetici girişi gerekli" });
+  if (req.user.is_banned) return res.status(403).json({ error: "Hesabınız askıya alınmıştır." });
+  if (req.user.role !== "admin" || !isOwnerAdminEmail(req.user.email)) {
+    return res.status(403).json({ error: "Bu alan yalnızca kurucu yöneticiye açıktır." });
+  }
+  next();
+}
+
+app.get("/api/config/public", async (_req, res) => {
+  try {
+    const settings = await getAppSettings();
+    res.json(settings);
+  } catch {
+    res.json({
+      default_map_zoom: 11,
+      max_discovery_distance_km: 50,
+      vibe_ttl_hours: 24,
+      maintenance_mode: false,
+      allow_new_signups: true,
+    });
+  }
+});
+
+app.use("/api/admin", createAdminRouter({ signToken, requireAdmin, publicUser }));
 
 app.post("/api/auth/dev-login", async (req, res) => {
   if (process.env.NODE_ENV === "production") {
     return res.status(403).json({ error: "Test girişi canlı ortamda kapalıdır" });
   }
   try {
-    let r = await pool.query("SELECT * FROM users ORDER BY created_at ASC LIMIT 1");
+    let r = await pool.query(
+      `SELECT * FROM users
+       WHERE is_dummy = FALSE AND google_id NOT LIKE 'seed_user_%' AND role != 'admin' AND is_banned = FALSE
+       ORDER BY created_at ASC LIMIT 1`
+    );
 
-    // Kullanıcı yoksa otomatik seed kullanıcısı oluştur
+    // Kullanıcı yoksa otomatik test kullanıcısı oluştur
     if (!r.rows[0]) {
       console.log("[dev-login] Kullanıcı bulunamadı — otomatik test kullanıcısı oluşturuluyor...");
       const devGoogleId = "dev-test-user-001";
       const ins = await pool.query(
-        `INSERT INTO users (google_id, email, name, avatar_url, city, lat, lng, gender, bio, show_on_map)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-         ON CONFLICT (google_id) DO UPDATE SET name = EXCLUDED.name
+        `INSERT INTO users (google_id, email, name, avatar_url, city, lat, lng, gender, bio, show_on_map, birth_date, height, is_verified)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+         ON CONFLICT (google_id) DO UPDATE SET name = EXCLUDED.name, is_banned = FALSE
          RETURNING *`,
         [
           devGoogleId,
           "dev@dambul.app",
           "Dev Kullanıcı",
-          "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=400&auto=format&fit=crop&q=80",
-          "İstanbul",
-          41.015137,
-          28.979530,
+          "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=600&auto=format&fit=crop&q=80",
+          "İstanbul, Kadıköy",
+          40.9905,
+          29.0290,
           "male",
           "Geliştirici test hesabı 🚀",
+          true,
+          "1998-06-15",
+          180,
           true,
         ]
       );
@@ -414,7 +655,9 @@ app.post("/api/auth/dev-login", async (req, res) => {
     );
     const token = signToken(user.id);
     req.login(user, (err) => {
-      if (err) return res.status(500).json({ error: "Giriş başarısız" });
+      if (err) {
+        console.warn("[dev-login] session uyarısı (JWT ile devam):", err?.message);
+      }
       res.json({ ok: true, user: publicUser(user), token });
     });
   } catch (e) {
@@ -423,95 +666,246 @@ app.post("/api/auth/dev-login", async (req, res) => {
   }
 });
 
-app.get("/api/auth/google", (req, res, next) => {
-  if (!clientId || !clientSecret) {
-    return res.status(503).json({ error: "Google OAuth yapılandırılmadı" });
-  }
-  // mobile_redirect_uri: Expo'nun Linking.createURL() çıktısı (exp://... veya dambul://...)
-  const mobileRedirectUri = req.query.mobile_redirect_uri as string | undefined;
-  const callbackURL = getGoogleCallbackUrl(req, Boolean(mobileRedirectUri));
-  if (mobileRedirectUri) {
-    let callback: URL;
-    try {
-      callback = new URL(callbackURL);
-    } catch {
-      console.error(`[google-auth] Geçersiz mobil callback URI: ${callbackURL}`);
-      return res.status(400).json({
-        error: "Mobil Google OAuth callback adresi geçersiz. HTTPS tünel adresi kullanın.",
-      });
+app.get("/api/auth/google", (req, res) => {
+  try {
+    const mobileRedirectUriRaw =
+      typeof req.query.mobile_redirect_uri === "string"
+        ? req.query.mobile_redirect_uri.trim()
+        : undefined;
+    const mobileRedirectUri =
+      mobileRedirectUriRaw && isAllowedMobileRedirect(mobileRedirectUriRaw)
+        ? mobileRedirectUriRaw
+        : undefined;
+    const frontendOrigin = getFrontendOrigin(req);
+
+    const failRedirect = (msg: string) => {
+      const encoded = encodeURIComponent(msg);
+      if (mobileRedirectUri) {
+        const sep = mobileRedirectUri.includes("?") ? "&" : "?";
+        return res.redirect(302, `${mobileRedirectUri}${sep}error=${encoded}`);
+      }
+      return res.redirect(302, `${frontendOrigin}/login?error=${encoded}`);
+    };
+
+    if (!clientId || !clientSecret) {
+      return failRedirect("Google OAuth sunucuda yapılandırılmamış.");
     }
-    if (callback.protocol !== "https:" || isLoopbackUrl(callbackURL)) {
-      console.error(
-        `[google-auth] Mobil OAuth için HTTPS ve localhost olmayan public callback gerekli. ` +
-          `Mevcut URI: ${callbackURL}. GOOGLE_CALLBACK_URL değerini HTTPS tünel adresinizle ayarlayın.`
-      );
-      return res.status(400).json({
-        error:
-          "Mobil Google OAuth için HTTPS ve localhost olmayan bir public callback adresi gerekli. " +
-          "localhost veya yerel ağ IP adresi kullanmayın; HTTPS tünel adresinizi GOOGLE_CALLBACK_URL olarak ayarlayın.",
-      });
-    }
-    console.info(`[google-auth] Mobil callback URI: ${callbackURL}`);
-  }
 
-  // State içine mobile_redirect_uri ve kullanılan callbackURL'i encode ediyoruz
-  const statePayload = JSON.stringify({
-    mobileUri: mobileRedirectUri,
-    callbackURL,
-    frontendOrigin: getFrontendOrigin(req),
-  });
-  const state = Buffer.from(statePayload).toString("base64url");
+    const callbackURL = getGoogleCallbackUrl(req, Boolean(mobileRedirectUri));
 
-  passport.authenticate("google", {
-    scope: ["profile", "email"],
-    callbackURL,
-    state,
-  } as any)(req, res, next);
-});
-
-app.get(
-  "/api/auth/google/callback",
-  (req, res, next) => {
-    let callbackURL = getGoogleCallbackUrl(req);
-    let frontendOrigin = getFrontendOrigin(req);
-    let mobileUri: string | null = null;
-    const stateRaw = req.query.state as string | undefined;
-
-    if (stateRaw) {
+    if (mobileRedirectUri) {
+      let callback: URL;
       try {
-        const parsed = JSON.parse(Buffer.from(stateRaw, "base64url").toString("utf8"));
-        if (parsed.callbackURL) callbackURL = parsed.callbackURL;
-        if (parsed.mobileUri) mobileUri = parsed.mobileUri;
-        if (parsed.frontendOrigin) frontendOrigin = parsed.frontendOrigin;
+        callback = new URL(callbackURL);
       } catch {
-        try {
-          mobileUri = decodeURIComponent(stateRaw);
-        } catch {}
+        console.error(`[google-auth] Geçersiz mobil callback URI: ${callbackURL}`);
+        return failRedirect("Mobil Google OAuth callback adresi geçersiz.");
+      }
+      if (callback.protocol !== "https:" || isLoopbackUrl(callbackURL)) {
+        return failRedirect(
+          "Mobil Google OAuth için HTTPS ve localhost olmayan bir public callback adresi gerekli."
+        );
       }
     }
 
-    (req as any)._mobileRedirectUri = mobileUri;
-    (req as any)._frontendOrigin = frontendOrigin;
-
-    passport.authenticate("google", {
+    const statePayload = JSON.stringify({
+      mobileUri: mobileRedirectUri || null,
       callbackURL,
-      failureRedirect: `${frontendOrigin}/login?error=auth_failed`,
-      session: true,
-    } as any)(req, res, next);
-  },
-  (req, res) => {
-    const user = req.user as DbUser;
-    const token = signToken(user.id);
-    const mobileUri = (req as any)._mobileRedirectUri;
-    const frontendOrigin = (req as any)._frontendOrigin as string;
+      frontendOrigin,
+    });
+    const state = Buffer.from(statePayload).toString("base64url");
 
-    if (mobileUri) {
-      const separator = mobileUri.includes("?") ? "&" : "?";
-      return res.redirect(`${mobileUri}${separator}token=${token}`);
-    }
-    res.redirect(`${frontendOrigin}/map`);
+    const googleAuthUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    googleAuthUrl.searchParams.set("client_id", clientId);
+    googleAuthUrl.searchParams.set("redirect_uri", callbackURL);
+    googleAuthUrl.searchParams.set("response_type", "code");
+    googleAuthUrl.searchParams.set("scope", "openid email profile");
+    googleAuthUrl.searchParams.set("state", state);
+    googleAuthUrl.searchParams.set("prompt", "select_account");
+    googleAuthUrl.searchParams.set("access_type", "online");
+
+    return res.redirect(302, googleAuthUrl.toString());
+  } catch (err: any) {
+    console.error("[google-auth] Başlatma hatası:", err);
+    const fallbackOrigin = getFrontendOrigin(req);
+    return res.redirect(
+      302,
+      `${fallbackOrigin}/login?error=${encodeURIComponent("Google girişi başlatılamadı.")}`
+    );
   }
-);
+});
+
+app.get("/api/auth/google/callback", async (req, res) => {
+  let callbackURL = getGoogleCallbackUrl(req);
+  let frontendOrigin = getFrontendOrigin(req);
+  let mobileUri: string | null = null;
+  const stateRaw = typeof req.query.state === "string" ? req.query.state : undefined;
+
+  if (stateRaw) {
+    try {
+      const parsed = JSON.parse(Buffer.from(stateRaw, "base64url").toString("utf8")) as {
+        callbackURL?: string;
+        mobileUri?: string;
+        frontendOrigin?: string;
+      };
+      if (parsed.callbackURL) callbackURL = parsed.callbackURL;
+      if (parsed.mobileUri && isAllowedMobileRedirect(parsed.mobileUri)) {
+        mobileUri = parsed.mobileUri;
+      }
+      if (parsed.frontendOrigin && /^https?:\/\//i.test(parsed.frontendOrigin)) {
+        frontendOrigin = parsed.frontendOrigin.replace(/\/+$/, "");
+      }
+    } catch {
+      try {
+        const decoded = decodeURIComponent(stateRaw);
+        if (isAllowedMobileRedirect(decoded)) mobileUri = decoded;
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  const redirectWithParams = (params: Record<string, string>) => {
+    const qs = new URLSearchParams(params).toString();
+    if (mobileUri) {
+      const sep = mobileUri.includes("?") ? "&" : "?";
+      return res.redirect(302, `${mobileUri}${sep}${qs}`);
+    }
+    return res.redirect(302, `${frontendOrigin}/login?${qs}`);
+  };
+
+  try {
+    if (!clientId || !clientSecret) {
+      return redirectWithParams({ error: "Google OAuth sunucuda yapılandırılmamış." });
+    }
+
+    if (req.query.error) {
+      return redirectWithParams({
+        error: `Google girişi iptal edildi (${String(req.query.error)})`,
+      });
+    }
+
+    const code = typeof req.query.code === "string" ? req.query.code.trim() : "";
+    if (!code) {
+      return redirectWithParams({ error: "Google yetkilendirme kodu eksik." });
+    }
+
+    // Doğrudan Google Token endpoint'ine güvenli OAuth2 takası (session/passport hatasına sıfır bağımlılık)
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: clientId,
+        client_secret: clientSecret,
+        redirect_uri: callbackURL,
+        grant_type: "authorization_code",
+      }).toString(),
+    });
+
+    const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
+      access_token?: string;
+      id_token?: string;
+      error?: string;
+      error_description?: string;
+    };
+
+    if (!tokenRes.ok || (!tokenJson.access_token && !tokenJson.id_token)) {
+      console.error("[google-callback] Token takası başarısız:", {
+        status: tokenRes.status,
+        error: tokenJson.error,
+        desc: tokenJson.error_description,
+        callbackURL,
+      });
+      const friendly =
+        tokenJson.error === "redirect_uri_mismatch"
+          ? `Google Callback URI uyuşmuyor (${callbackURL}).`
+          : `Google doğrulama başarısız: ${tokenJson.error_description || tokenJson.error || tokenRes.status}`;
+      return redirectWithParams({ error: friendly });
+    }
+
+    let googleId = "";
+    let email: string | null = null;
+    let name = "Kullanıcı";
+    let avatar: string | null = null;
+
+    if (tokenJson.access_token) {
+      const profileRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+        headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+      });
+      if (profileRes.ok) {
+        const gUser = (await profileRes.json()) as {
+          sub?: string;
+          email?: string;
+          name?: string;
+          given_name?: string;
+          picture?: string;
+        };
+        googleId = gUser.sub || "";
+        email = gUser.email ?? null;
+        name = gUser.name || gUser.given_name || "Kullanıcı";
+        avatar = gUser.picture ?? null;
+      }
+    }
+
+    if (!googleId && tokenJson.id_token) {
+      const infoRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(tokenJson.id_token)}`
+      );
+      if (infoRes.ok) {
+        const payload = (await infoRes.json()) as {
+          sub?: string;
+          email?: string;
+          name?: string;
+          given_name?: string;
+          picture?: string;
+        };
+        googleId = payload.sub || "";
+        email = payload.email ?? null;
+        name = payload.name || payload.given_name || "Kullanıcı";
+        avatar = payload.picture ?? null;
+      }
+    }
+
+    if (!googleId) {
+      return redirectWithParams({ error: "Google hesap bilgisi alınamadı." });
+    }
+
+    const user = await upsertGoogleUser({ googleId, email, name, avatar });
+    if (user.is_banned) {
+      return redirectWithParams({
+        error: user.ban_reason
+          ? `Hesabınız askıya alındı: ${user.ban_reason}`
+          : "Hesabınız askıya alınmıştır.",
+      });
+    }
+
+    const token = signToken(user.id);
+
+    // Web same-origin çerezi opsiyonel olarak set et, hata olursa JWT redirect'ini ASLA engelleme
+    if (!mobileUri && typeof req.login === "function") {
+      try {
+        await new Promise<void>((resolve) => {
+          req.login(user, (loginErr) => {
+            if (loginErr) {
+              console.warn("[google-callback] Session uyarısı (JWT ile devam):", loginErr?.message);
+            }
+            resolve();
+          });
+        });
+      } catch {
+        /* ignore session failure */
+      }
+    }
+
+    return redirectWithParams({ token });
+  } catch (err: any) {
+    console.error("[google-callback] Beklenmeyen hata:", err?.message || err);
+    return redirectWithParams({
+      error: "Google girişi sırasında sunucu hatası oluştu. Lütfen tekrar deneyin.",
+    });
+  }
+});
 
 /**
  * Mobil Google OAuth (expo-auth-session):
@@ -559,36 +953,26 @@ app.post("/api/auth/google/mobile", async (req, res) => {
       return res.status(401).json({ error: "Google profil bilgisi alınamadı" });
     }
 
-    // Kullanıcıyı bul veya oluştur
-    const existing = await pool.query("SELECT * FROM users WHERE google_id = $1", [googleId]);
-    let user: DbUser;
-    if (existing.rows[0]) {
-      await pool.query(
-        `UPDATE users SET email = COALESCE($1, email), name = $2, avatar_url = COALESCE($3, avatar_url), updated_at = NOW() WHERE google_id = $4`,
-        [email, name, avatar, googleId]
-      );
-      const u = await pool.query("SELECT * FROM users WHERE google_id = $1", [googleId]);
-      user = rowToUser(u.rows[0]);
-    } else {
-      const ins = await pool.query(
-        `INSERT INTO users (google_id, email, name, avatar_url) VALUES ($1, $2, $3, $4) RETURNING *`,
-        [googleId, email, name, avatar]
-      );
-      await pool.query(
-        `INSERT INTO user_profiles (user_id, preferred_gender) VALUES ($1, 'everyone') ON CONFLICT (user_id) DO NOTHING`,
-        [ins.rows[0].id]
-      );
-      user = rowToUser(ins.rows[0]);
+    const user = await upsertGoogleUser({ googleId, email, name, avatar });
+    if (user.is_banned) {
+      return res.status(403).json({
+        error: user.ban_reason
+          ? `Hesabınız askıya alındı: ${user.ban_reason}`
+          : "Hesabınız askıya alınmıştır.",
+      });
     }
 
     const token = signToken(user.id);
-    req.login(user, (err) => {
-      if (err) {
-        // Oturum hatası olsa bile JWT ile devam et
-        console.warn("[mobile-auth] req.login hatası (JWT ile devam):", err?.message);
-      }
+    if (typeof req.login === "function") {
+      req.login(user, (err) => {
+        if (err) {
+          console.warn("[mobile-auth] req.login hatası (JWT ile devam):", err?.message);
+        }
+        res.json({ ok: true, user: publicUser(user), token });
+      });
+    } else {
       res.json({ ok: true, user: publicUser(user), token });
-    });
+    }
   } catch (err) {
     console.error("[mobile-auth] Hata:", err);
     res.status(500).json({ error: "Kimlik doğrulama başarısız" });
@@ -597,54 +981,68 @@ app.post("/api/auth/google/mobile", async (req, res) => {
 
 
 app.get("/api/auth/me", async (req, res) => {
-  if (!req.user) return res.status(401).json({ error: "Giriş gerekli" });
-  const u = req.user;
-  
-  // Calculate completion
-  const photoCountRes = await pool.query("SELECT COUNT(*) FROM user_photos WHERE user_id = $1", [u.id]);
-  const photoCount = parseInt(photoCountRes.rows[0].count);
+  try {
+    if (!req.user) return res.status(401).json({ error: "Giriş gerekli" });
+    const u = req.user;
+    if (u.is_banned) {
+      return res.status(403).json({
+        error: u.ban_reason ? `Hesabınız askıya alındı: ${u.ban_reason}` : "Hesabınız askıya alınmıştır.",
+      });
+    }
 
-  const profRes = await pool.query("SELECT * FROM user_profiles WHERE user_id = $1", [u.id]);
-  const profile = profRes.rows[0] || {};
-  
-  const tags = Array.isArray(u.tags) ? (u.tags as string[]) : [];
-  const personalityFields = [
-    u.personality_humor, u.personality_energy, u.personality_lifestyle,
-    u.personality_first_step, u.personality_love_language, u.personality_weekend
-  ];
-  const hasPersonality = personalityFields.some(v => v !== 50);
+    const [photoCountRes, profRes] = await Promise.all([
+      pool.query("SELECT COUNT(*) FROM user_photos WHERE user_id = $1", [u.id]),
+      pool.query("SELECT * FROM user_profiles WHERE user_id = $1", [u.id]),
+    ]);
+    const photoCount = parseInt(photoCountRes.rows[0].count, 10) || 0;
+    const profile = profRes.rows[0] || {};
 
-  let score = 0;
-  if (u.avatar_url) score += 20;
-  if (photoCount >= 2) score += 20;
-  if (u.bio && u.bio.trim().length > 0) score += 15;
-  if (tags.length >= 1) score += 15;
-  if (u.city) score += 10;
-  if (hasPersonality) score += 10;
-  if (u.birth_date) score += 10;
+    const tags = Array.isArray(u.tags) ? (u.tags as string[]) : [];
+    const personalityFields = [
+      u.personality_humor, u.personality_energy, u.personality_lifestyle,
+      u.personality_first_step, u.personality_love_language, u.personality_weekend
+    ];
+    const hasPersonality = personalityFields.some((v) => v !== 50);
 
-  const missingPhotosCount = Math.max(0, 2 - photoCount);
+    let score = 0;
+    if (u.avatar_url) score += 20;
+    if (photoCount >= 2) score += 20;
+    if (u.bio && u.bio.trim().length > 0) score += 15;
+    if (tags.length >= 1) score += 15;
+    if (u.city) score += 10;
+    if (hasPersonality) score += 10;
+    if (u.birth_date) score += 10;
 
-  res.json({
-    ...publicUser(u),
-    preferred_gender: profile.preferred_gender || u.pref_gender || "everyone",
-    languages: profile.languages || [],
-    looking_for: profile.looking_for || null,
-    live_vibe: profile.live_vibe || null,
-    personality_type: profile.personality_type || null,
-    alcohol_habit: profile.alcohol_habit || null,
-    smoking_habit: profile.smoking_habit || null,
-    education_level: profile.education_level || null,
-    family_plans: profile.family_plans || null,
-    communication_style: profile.communication_style || null,
-    pets: profile.pets || null,
-    zodiac_sign: profile.zodiac_sign || null,
-    lifestyle_tags: profile.lifestyle_tags || [],
-    favorite_activities: profile.favorite_activities || [],
-    sports: profile.sports || [],
-    completionPercent: score,
-    missingPhotosCount
-  });
+    const missingPhotosCount = Math.max(0, 2 - photoCount);
+
+    res.json({
+      ...publicUser(u),
+      preferred_gender: profile.preferred_gender || u.pref_gender || "everyone",
+      languages: profile.languages || [],
+      looking_for: profile.looking_for || null,
+      live_vibe: profile.live_vibe || null,
+      personality_type: profile.personality_type || null,
+      alcohol_habit: profile.alcohol_habit || null,
+      smoking_habit: profile.smoking_habit || null,
+      education_level: profile.education_level || null,
+      family_plans: profile.family_plans || null,
+      communication_style: profile.communication_style || null,
+      pets: profile.pets || null,
+      zodiac_sign: profile.zodiac_sign || null,
+      lifestyle_tags: profile.lifestyle_tags || [],
+      favorite_activities: profile.favorite_activities || [],
+      sports: profile.sports || [],
+      spotify_username: profile.spotify_username || null,
+      favorite_song: profile.favorite_song || null,
+      favorite_artist: profile.favorite_artist || null,
+      music_genres: profile.music_genres || [],
+      completionPercent: score,
+      missingPhotosCount,
+    });
+  } catch (e) {
+    console.error("[auth/me] hata:", e);
+    res.status(500).json({ error: "Profil bilgisi alınamadı" });
+  }
 });
 
 app.post("/api/auth/logout", (req, res) => {
@@ -729,6 +1127,9 @@ app.patch("/api/users/me", requireLogin, async (req, res) => {
       "pref_height_max",
       "vibration_enabled",
       "notifications_enabled",
+      "read_receipts_enabled",
+      "free_now_until",
+      "free_now_activity",
       "birth_date",
       "extra_photos",
       "abstract_qa",
@@ -750,6 +1151,10 @@ app.patch("/api/users/me", requireLogin, async (req, res) => {
       "lifestyle_tags",
       "favorite_activities",
       "sports",
+      "spotify_username",
+      "favorite_song",
+      "favorite_artist",
+      "music_genres",
     ] as const;
 
     const me = req.user!;
@@ -758,6 +1163,37 @@ app.patch("/api/users/me", requireLogin, async (req, res) => {
       b.pref_gender = b.preferred_gender;
     } else if (b.pref_gender && !b.preferred_gender) {
       b.preferred_gender = b.pref_gender;
+    }
+
+    // Sayısal tercih ve boy alanlarını güvenli tamsayı sınırlarına çek
+    if ("pref_age_min" in b && b.pref_age_min != null) {
+      b.pref_age_min = Math.max(18, Math.min(99, Math.round(Number(b.pref_age_min) || 18)));
+    }
+    if ("pref_age_max" in b && b.pref_age_max != null) {
+      b.pref_age_max = Math.max(18, Math.min(100, Math.round(Number(b.pref_age_max) || 100)));
+    }
+    if (typeof b.pref_age_min === "number" && typeof b.pref_age_max === "number" && b.pref_age_min > b.pref_age_max) {
+      const tmp = b.pref_age_min;
+      b.pref_age_min = b.pref_age_max;
+      b.pref_age_max = tmp;
+    }
+    if ("pref_distance_km" in b && b.pref_distance_km != null) {
+      b.pref_distance_km = Math.max(1, Math.min(500, Math.round(Number(b.pref_distance_km) || 50)));
+    }
+    if ("pref_height_min" in b && b.pref_height_min != null) {
+      b.pref_height_min = Math.max(120, Math.min(230, Math.round(Number(b.pref_height_min) || 130)));
+    }
+    if ("pref_height_max" in b && b.pref_height_max != null) {
+      b.pref_height_max = Math.max(120, Math.min(230, Math.round(Number(b.pref_height_max) || 230)));
+    }
+    if (
+      typeof b.pref_height_min === "number" &&
+      typeof b.pref_height_max === "number" &&
+      b.pref_height_min > b.pref_height_max
+    ) {
+      const tmp = b.pref_height_min;
+      b.pref_height_min = b.pref_height_max;
+      b.pref_height_max = tmp;
     }
 
     const sets: string[] = [];
@@ -782,7 +1218,13 @@ app.patch("/api/users/me", requireLogin, async (req, res) => {
     const pSets: string[] = [];
     const pVals: unknown[] = [];
     let pi = 1;
-    const arrayCols = new Set(["languages", "lifestyle_tags", "favorite_activities", "sports"]);
+    const arrayCols = new Set([
+      "languages",
+      "lifestyle_tags",
+      "favorite_activities",
+      "sports",
+      "music_genres",
+    ]);
     for (const key of profileAllowed) {
       if (key in b) {
         let val = b[key];
@@ -810,250 +1252,841 @@ app.patch("/api/users/me", requireLogin, async (req, res) => {
     const profRes = await pool.query("SELECT * FROM user_profiles WHERE user_id = $1", [me.id]);
     const profile = profRes.rows[0] || {};
 
-    req.login(updatedUser, (err) => {
-      if (err) return res.status(500).json({ error: "Oturum güncellenemedi" });
-      res.json({
-        ...publicUser(updatedUser),
-        preferred_gender: profile.preferred_gender || updatedUser.pref_gender || "everyone",
-        languages: profile.languages || [],
-        looking_for: profile.looking_for || null,
-        live_vibe: profile.live_vibe || null,
-        personality_type: profile.personality_type || null,
-        alcohol_habit: profile.alcohol_habit || null,
-        smoking_habit: profile.smoking_habit || null,
-        education_level: profile.education_level || null,
-        family_plans: profile.family_plans || null,
-        communication_style: profile.communication_style || null,
-        pets: profile.pets || null,
-        zodiac_sign: profile.zodiac_sign || null,
-        lifestyle_tags: profile.lifestyle_tags || [],
-        favorite_activities: profile.favorite_activities || [],
-        sports: profile.sports || [],
+    // Konum güncellendiyse arka planda kesişen yolları tespit et
+    if (
+      updatedUser.lat != null &&
+      updatedUser.lng != null &&
+      ("lat" in b || "lng" in b)
+    ) {
+      void detectAndRecordCrossings(
+        updatedUser.id,
+        Number(updatedUser.lat),
+        Number(updatedUser.lng),
+        updatedUser.city || "İstanbul"
+      ).catch(() => undefined);
+    }
+
+    const payload = {
+      ...publicUser(updatedUser),
+      preferred_gender: updatedUser.pref_gender || profile.preferred_gender || "everyone",
+      languages: profile.languages || [],
+      looking_for: profile.looking_for || null,
+      live_vibe: profile.live_vibe || null,
+      personality_type: profile.personality_type || null,
+      alcohol_habit: profile.alcohol_habit || null,
+      smoking_habit: profile.smoking_habit || null,
+      education_level: profile.education_level || null,
+      family_plans: profile.family_plans || null,
+      communication_style: profile.communication_style || null,
+      pets: profile.pets || null,
+      zodiac_sign: profile.zodiac_sign || null,
+      lifestyle_tags: profile.lifestyle_tags || [],
+      favorite_activities: profile.favorite_activities || [],
+      sports: profile.sports || [],
+      spotify_username: profile.spotify_username || null,
+      favorite_song: profile.favorite_song || null,
+      favorite_artist: profile.favorite_artist || null,
+      music_genres: profile.music_genres || [],
+    };
+
+    if (typeof req.login === "function") {
+      req.login(updatedUser, (err) => {
+        if (err) {
+          console.warn("[users/me PATCH] Session uyarısı (JWT ile devam):", err?.message);
+        }
+        res.json(payload);
       });
-    });
+    } else {
+      res.json(payload);
+    }
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: "Güncelleme başarısız" });
   }
 });
 
-const handleNearbyUsers = async (req: express.Request, res: express.Response) => {
-  if (!req.user) return res.status(401).end();
-
+/** Kullanıcı tercihlerini (cinsiyet, yaş, boy, mesafe) DB'den tek noktadan okuyup SQL filtreleri üretir. */
+async function buildPreferenceFilters(
+  userId: string,
+  overrideGender?: string,
+  fallbackCoords?: { lat?: number | null; lng?: number | null }
+) {
   const prefRes = await pool.query(
-    `SELECT COALESCE(p.preferred_gender, u.pref_gender, 'everyone') as preferred_gender
+    `SELECT COALESCE(NULLIF(u.pref_gender, ''), NULLIF(p.preferred_gender, ''), 'everyone') AS pref_gender,
+            COALESCE(u.pref_age_min, 18) AS pref_age_min,
+            COALESCE(u.pref_age_max, 100) AS pref_age_max,
+            COALESCE(u.pref_distance_km, 50) AS pref_distance_km,
+            COALESCE(u.pref_height_min, 130) AS pref_height_min,
+            COALESCE(u.pref_height_max, 230) AS pref_height_max,
+            u.lat AS my_lat,
+            u.lng AS my_lng
      FROM users u
      LEFT JOIN user_profiles p ON p.user_id = u.id
      WHERE u.id = $1`,
-    [req.user.id]
+    [userId]
   );
-  const pref = (prefRes.rows[0]?.preferred_gender || "everyone").toLowerCase().trim();
 
-  let genderClause = "";
-  if (pref === "female" || pref === "kadın" || pref === "kadin") {
-    genderClause = " AND LOWER(gender) IN ('female', 'kadın', 'kadin')";
-  } else if (pref === "male" || pref === "erkek") {
-    genderClause = " AND LOWER(gender) IN ('male', 'erkek')";
+  const row = prefRes.rows[0] || {};
+  const rawGender = (
+    overrideGender && overrideGender !== "all" ? overrideGender : row.pref_gender || "everyone"
+  )
+    .toLowerCase()
+    .trim();
+
+  const rawAgeMin = Math.max(18, Math.min(100, Number(row.pref_age_min) || 18));
+  const rawAgeMax = Math.max(18, Math.min(100, Number(row.pref_age_max) || 100));
+  const ageMin = Math.min(rawAgeMin, rawAgeMax);
+  const ageMax = Math.max(rawAgeMin, rawAgeMax);
+
+  const rawHeightMin = Math.max(120, Math.min(240, Number(row.pref_height_min) || 130));
+  const rawHeightMax = Math.max(120, Math.min(240, Number(row.pref_height_max) || 230));
+  const heightMin = Math.min(rawHeightMin, rawHeightMax);
+  const heightMax = Math.max(rawHeightMin, rawHeightMax);
+
+  const rawDist = Number(row.pref_distance_km);
+  // 500 = sınırsız ("max") seçimi
+  const maxDistanceKm = !Number.isFinite(rawDist) || rawDist >= 500 ? null : Math.max(1, rawDist);
+
+  const dbLat = row.my_lat != null && Number.isFinite(Number(row.my_lat)) ? Number(row.my_lat) : null;
+  const dbLng = row.my_lng != null && Number.isFinite(Number(row.my_lng)) ? Number(row.my_lng) : null;
+  const fbLat =
+    fallbackCoords?.lat != null && Number.isFinite(Number(fallbackCoords.lat))
+      ? Number(fallbackCoords.lat)
+      : null;
+  const fbLng =
+    fallbackCoords?.lng != null && Number.isFinite(Number(fallbackCoords.lng))
+      ? Number(fallbackCoords.lng)
+      : null;
+
+  // Kullanıcının konumu henüz kaydedilmemişse bile İstanbul merkezi (veya client konumu) ile gerçek mesafe filtresi uygula
+  const myLat = dbLat ?? fbLat ?? 41.018;
+  const myLng = dbLng ?? fbLng ?? 29.005;
+
+  return {
+    gender: rawGender,
+    ageMin,
+    ageMax,
+    heightMin,
+    heightMax,
+    maxDistanceKm,
+    myLat,
+    myLng,
+  };
+}
+
+function appendPreferenceClauses(
+  prefs: Awaited<ReturnType<typeof buildPreferenceFilters>>,
+  params: unknown[],
+  opts?: { applyDistance?: boolean }
+): { whereSql: string; distanceSelectSql: string } {
+  const clauses: string[] = [];
+
+  if (prefs.gender === "female" || prefs.gender === "kadın" || prefs.gender === "kadin") {
+    clauses.push(`LOWER(COALESCE(u.gender, '')) IN ('female', 'kadın', 'kadin')`);
+  } else if (prefs.gender === "male" || prefs.gender === "erkek") {
+    clauses.push(`LOWER(COALESCE(u.gender, '')) IN ('male', 'erkek')`);
+  } else if (prefs.gender === "other" || prefs.gender === "diğer" || prefs.gender === "diger") {
+    clauses.push(`LOWER(COALESCE(u.gender, '')) IN ('other', 'diğer', 'diger')`);
   }
 
-  const r = await pool.query(
-    `SELECT u.id, u.name, u.avatar_url, u.lat, u.lng, u.gender, u.city, u.birth_date,
-            (SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1) as first_photo
-     FROM users u
-     WHERE u.show_on_map = true 
-       AND u.lat IS NOT NULL 
-       AND u.lng IS NOT NULL 
-       AND u.id != $1
-       ${genderClause}`,
-    [req.user.id]
-  );
-  const out = r.rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    avatar_url: row.first_photo || row.avatar_url,
-    lat: row.lat,
-    lng: row.lng,
-    gender: row.gender,
-    city: row.city,
-    age: ageFromBirth(row.birth_date) || 24,
-  }));
-  res.json(out);
+  // Yaş aralığı filtresi: Daraltılmışsa birth_date NULL olanlar da elenir; dummy kullanıcılar dahil gerçek yaş hesabı yapılır
+  const isAgeNarrowed = prefs.ageMin > 18 || prefs.ageMax < 100;
+  params.push(prefs.ageMin, prefs.ageMax);
+  const pAgeMin = params.length - 1;
+  const pAgeMax = params.length;
+  if (isAgeNarrowed) {
+    clauses.push(
+      `(u.birth_date IS NOT NULL AND EXTRACT(YEAR FROM AGE(CURRENT_DATE, u.birth_date))::int BETWEEN $${pAgeMin} AND $${pAgeMax})`
+    );
+  } else {
+    clauses.push(
+      `(u.birth_date IS NULL OR EXTRACT(YEAR FROM AGE(CURRENT_DATE, u.birth_date))::int BETWEEN $${pAgeMin} AND $${pAgeMax})`
+    );
+  }
+
+  // Boy aralığı filtresi: Daraltılmışsa gerçekten filtrele (dummy kullanıcılar dahil)
+  if (prefs.heightMin > 130 || prefs.heightMax < 210) {
+    params.push(prefs.heightMin, prefs.heightMax);
+    const pHMin = params.length - 1;
+    const pHMax = params.length;
+    clauses.push(`(u.height IS NOT NULL AND u.height BETWEEN $${pHMin} AND $${pHMax})`);
+  }
+
+  // Mesafe hesaplama & Haversine filtresi
+  let distanceSelectSql = `NULL::double precision AS distance_km`;
+  if (prefs.myLat != null && prefs.myLng != null) {
+    params.push(prefs.myLat, prefs.myLng);
+    const pLat = params.length - 1;
+    const pLng = params.length;
+    const haversine = `(CASE WHEN u.lat IS NOT NULL AND u.lng IS NOT NULL THEN (6371.0 * ACOS(LEAST(1.0, GREATEST(-1.0, COS(RADIANS($${pLat})) * COS(RADIANS(u.lat)) * COS(RADIANS(u.lng) - RADIANS($${pLng})) + SIN(RADIANS($${pLat})) * SIN(RADIANS(u.lat)))))) ELSE NULL END)`;
+    distanceSelectSql = `${haversine} AS distance_km`;
+
+    if (opts?.applyDistance !== false && prefs.maxDistanceKm != null) {
+      params.push(prefs.maxDistanceKm);
+      const pDist = params.length;
+      clauses.push(`(u.lat IS NOT NULL AND u.lng IS NOT NULL AND ${haversine} <= $${pDist})`);
+    }
+  }
+
+  return {
+    whereSql: clauses.length > 0 ? ` AND ${clauses.join(" AND ")}` : "",
+    distanceSelectSql,
+  };
+}
+
+const handleNearbyUsers = async (req: express.Request, res: express.Response) => {
+  try {
+    if (!req.user) return res.status(401).json({ error: "Giriş gerekli" });
+
+    const qLat = Number(req.query.lat);
+    const qLng = Number(req.query.lng);
+    const prefs = await buildPreferenceFilters(req.user.id, undefined, {
+      lat: Number.isFinite(qLat) ? qLat : null,
+      lng: Number.isFinite(qLng) ? qLng : null,
+    });
+    const params: unknown[] = [req.user.id];
+
+    let boundsClause = "";
+    const minLat = Number(req.query.minLat);
+    const maxLat = Number(req.query.maxLat);
+    const minLng = Number(req.query.minLng);
+    const maxLng = Number(req.query.maxLng);
+    const hasBounds =
+      Number.isFinite(minLat) &&
+      Number.isFinite(maxLat) &&
+      Number.isFinite(minLng) &&
+      Number.isFinite(maxLng);
+
+    if (hasBounds) {
+      params.push(minLat, maxLat, minLng, maxLng);
+      boundsClause = ` AND u.lat BETWEEN $${params.length - 3} AND $${params.length - 2} AND u.lng BETWEEN $${params.length - 1} AND $${params.length}`;
+    }
+
+    // Kullanıcı başka bir şehri aramadıysa (ignoreDistance=1 değilse) mesafe tercihini de gerçekten uygula
+    const ignoreDistance = req.query.ignoreDistance === "1";
+    const { whereSql, distanceSelectSql } = appendPreferenceClauses(prefs, params, {
+      applyDistance: !ignoreDistance,
+    });
+
+    const r = await pool.query(
+      `SELECT u.id, u.name, u.avatar_url, u.lat, u.lng, u.gender, u.city, u.birth_date, u.height,
+              u.is_verified, p.live_vibe, ${distanceSelectSql},
+              ph.url AS first_photo
+       FROM users u
+       LEFT JOIN user_profiles p ON p.user_id = u.id
+       LEFT JOIN LATERAL (
+         SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1
+       ) ph ON TRUE
+       WHERE u.show_on_map = true
+         AND u.is_banned = false
+         AND u.role != 'admin'
+         AND u.lat IS NOT NULL
+         AND u.lng IS NOT NULL
+         AND u.id != $1
+         AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = $1)
+         AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = $1)
+         ${boundsClause}
+         ${whereSql}
+       ORDER BY u.last_active_at DESC NULLS LAST
+       LIMIT 200`,
+      params
+    );
+    const out = r.rows.map((row) => {
+      const rawAvatar = row.first_photo || row.avatar_url;
+      return {
+        id: row.id,
+        name: row.name,
+        avatar_url: optimizeServerImageUrl(rawAvatar, "card"),
+        lat: row.lat,
+        lng: row.lng,
+        gender: row.gender,
+        city: row.city,
+        age: ageFromBirth(row.birth_date),
+        height: row.height ?? null,
+        distance_km: row.distance_km != null ? Number(Number(row.distance_km).toFixed(1)) : null,
+        is_verified: Boolean(row.is_verified),
+        live_vibe: row.live_vibe || null,
+      };
+    });
+    res.json(out);
+  } catch (e) {
+    console.error("[users/nearby] hata:", e);
+    res.status(500).json({ error: "Yakındaki kullanıcılar yüklenemedi" });
+  }
 };
 
 app.get("/api/users/nearby", requireLogin, handleNearbyUsers);
 app.get("/api/users/map", requireLogin, handleNearbyUsers);
 
 app.get("/api/users/swipe", requireLogin, async (req, res) => {
-  if (!req.user) return res.status(401).end();
-  const userPref = req.user.pref_gender || "everyone";
-  const genderQuery = req.query.gender as string | undefined;
-  const gender = genderQuery && genderQuery !== "all" ? genderQuery : userPref;
-  const params: unknown[] = [req.user.id];
-  let genderFilter = "";
-  if (gender === "female" || gender === "Kadın" || gender === "kadin") {
-    genderFilter = " AND LOWER(u.gender) IN ('female', 'kadın', 'kadin') ";
-  } else if (gender === "male" || gender === "Erkek" || gender === "erkek") {
-    genderFilter = " AND LOWER(u.gender) IN ('male', 'erkek') ";
-  } else if (gender === "other" || gender === "Diğer" || gender === "diger") {
-    genderFilter = " AND LOWER(u.gender) IN ('other', 'diğer', 'diger') ";
+  try {
+    if (!req.user) return res.status(401).end();
+    const genderQuery = req.query.gender as string | undefined;
+    const prefs = await buildPreferenceFilters(req.user.id, genderQuery);
+    const params: unknown[] = [req.user.id];
+    const { whereSql, distanceSelectSql } = appendPreferenceClauses(prefs, params, {
+      applyDistance: true,
+    });
+
+    const r = await pool.query(
+      `SELECT u.id, u.name, u.avatar_url, u.city, u.lat, u.lng, u.height, u.gender, u.bio, u.tags,
+              u.personality_humor, u.personality_energy, u.personality_lifestyle,
+              u.personality_first_step, u.personality_love_language, u.personality_weekend,
+              u.birth_date, u.is_verified, u.last_active_at, u.free_now_until, u.free_now_activity, ${distanceSelectSql},
+              p.preferred_gender, p.languages, p.looking_for, p.live_vibe, p.personality_type,
+              p.alcohol_habit, p.smoking_habit, p.education_level, p.family_plans,
+              p.communication_style, p.pets, p.zodiac_sign, p.lifestyle_tags,
+              p.favorite_activities, p.sports, p.spotify_username, p.favorite_song, p.favorite_artist, p.music_genres,
+              COALESCE(ph.photos, '[]'::json) AS photos,
+              (SELECT COUNT(*)::int FROM messages m WHERE m.sender_id = u.id) AS sent_msg_count,
+              pc.crossing_count, pc.last_location_name AS crossing_location, pc.last_crossed_at AS crossing_at
+       FROM users u
+       LEFT JOIN user_profiles p ON p.user_id = u.id
+       LEFT JOIN path_crossings pc ON (pc.user_a = LEAST($1::uuid, u.id) AND pc.user_b = GREATEST($1::uuid, u.id))
+       LEFT JOIN LATERAL (
+         SELECT json_agg(url ORDER BY order_index ASC) AS photos
+         FROM user_photos
+         WHERE user_id = u.id
+       ) ph ON TRUE
+       WHERE u.id != $1
+       AND u.is_banned = false
+       AND u.role != 'admin'
+       AND u.id NOT IN (SELECT to_user FROM likes WHERE from_user = $1)
+       AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = $1)
+       AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = $1)
+       ${whereSql}
+       ORDER BY RANDOM()
+       LIMIT 30`,
+      params
+    );
+    const out = r.rows.map((row) => {
+      const rawPhotos: string[] =
+        Array.isArray(row.photos) && row.photos.length > 0
+          ? row.photos
+          : row.avatar_url
+            ? [row.avatar_url]
+            : [];
+      const optimizedPhotos = rawPhotos
+        .map((url) => optimizeServerImageUrl(url, "detail") || url)
+        .filter(Boolean);
+      const firstPhoto = optimizeServerImageUrl(rawPhotos[0] || row.avatar_url, "card");
+
+      return {
+        id: row.id,
+        name: row.name,
+        avatar_url: firstPhoto,
+        city: row.city,
+        lat: row.lat,
+        lng: row.lng,
+        height: row.height ?? null,
+        gender: row.gender,
+        bio: row.bio,
+        tags: row.tags || [],
+        personality_humor: row.personality_humor ?? 50,
+        personality_energy: row.personality_energy ?? 50,
+        personality_lifestyle: row.personality_lifestyle ?? 50,
+        personality_first_step: row.personality_first_step ?? 50,
+        personality_love_language: row.personality_love_language ?? 50,
+        personality_weekend: row.personality_weekend ?? 50,
+        birth_date: row.birth_date,
+        is_verified: Boolean(row.is_verified),
+        last_active_at: row.last_active_at || null,
+        active_responder: (row.sent_msg_count || 0) >= 2,
+        free_now_until: row.free_now_until || null,
+        free_now_activity: row.free_now_activity || null,
+        crossing: row.crossing_count
+          ? {
+              count: row.crossing_count,
+              last_location_name: row.crossing_location || null,
+              last_crossed_at: row.crossing_at || null,
+            }
+          : null,
+        age: ageFromBirth(row.birth_date),
+        distance_km: row.distance_km != null ? Number(Number(row.distance_km).toFixed(1)) : null,
+        first_photo: firstPhoto,
+        photos: optimizedPhotos,
+        preferred_gender: row.preferred_gender,
+        languages: row.languages || [],
+        looking_for: row.looking_for,
+        live_vibe: row.live_vibe,
+        personality_type: row.personality_type,
+        alcohol_habit: row.alcohol_habit,
+        smoking_habit: row.smoking_habit,
+        education_level: row.education_level,
+        family_plans: row.family_plans,
+        communication_style: row.communication_style,
+        pets: row.pets,
+        zodiac_sign: row.zodiac_sign,
+        lifestyle_tags: row.lifestyle_tags || [],
+        favorite_activities: row.favorite_activities || [],
+        sports: row.sports || [],
+        spotify_username: row.spotify_username || null,
+        favorite_song: row.favorite_song || null,
+        favorite_artist: row.favorite_artist || null,
+        music_genres: row.music_genres || [],
+      };
+    });
+    res.json(out);
+  } catch (e) {
+    console.error("[users/swipe] hata:", e);
+    res.status(500).json({ error: "Profiller yüklenemedi" });
   }
-  const r = await pool.query(
-    `SELECT u.*, 
-            p.preferred_gender, p.languages, p.looking_for, p.live_vibe, p.personality_type,
-            p.alcohol_habit, p.smoking_habit, p.education_level, p.family_plans,
-            p.communication_style, p.pets, p.zodiac_sign, p.lifestyle_tags,
-            p.favorite_activities, p.sports,
-            (SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1) as first_photo,
-            (SELECT COALESCE(json_agg(url ORDER BY order_index ASC), '[]'::json) FROM user_photos WHERE user_id = u.id) as photos
-     FROM users u
-     LEFT JOIN user_profiles p ON p.user_id = u.id
-     WHERE u.id != $1
-     AND u.id NOT IN (SELECT to_user FROM likes WHERE from_user = $1)
-     ${genderFilter}
-     ORDER BY RANDOM()
-     LIMIT 50`,
-    params
-  );
-  const out = r.rows.map((row) => {
-    const u = rowToUser(row);
-    const photosArr = Array.isArray(row.photos) && row.photos.length > 0
-      ? row.photos
-      : (row.first_photo ? [row.first_photo] : (u.avatar_url ? [u.avatar_url] : []));
-    return {
-      ...publicOtherUser(u),
-      age: ageFromBirth(u.birth_date),
-      first_photo: photosArr[0] || u.avatar_url,
-      photos: photosArr,
-      preferred_gender: row.preferred_gender,
-      languages: row.languages || [],
-      looking_for: row.looking_for,
-      live_vibe: row.live_vibe,
-      personality_type: row.personality_type,
-      alcohol_habit: row.alcohol_habit,
-      smoking_habit: row.smoking_habit,
-      education_level: row.education_level,
-      family_plans: row.family_plans,
-      communication_style: row.communication_style,
-      pets: row.pets,
-      zodiac_sign: row.zodiac_sign,
-      lifestyle_tags: row.lifestyle_tags,
-      favorite_activities: row.favorite_activities,
-      sports: row.sports,
-    };
-  });
-  res.json(out);
 });
 
 app.post("/api/likes", requireLogin, async (req, res) => {
-  if (!req.user) return res.status(401).end();
-  const { to_user, type } = req.body as { to_user?: string; type?: string };
-  if (!to_user || !type) return res.status(400).json({ error: "Eksik parametre" });
-  if (to_user === req.user.id) return res.status(400).json({ error: "Geçersiz" });
+  try {
+    if (!req.user) return res.status(401).end();
+    const { to_user, type } = req.body as { to_user?: string; type?: string };
+    if (!to_user || !type) return res.status(400).json({ error: "Eksik parametre" });
+    if (to_user === req.user.id) return res.status(400).json({ error: "Geçersiz" });
 
-  await pool.query(
-    `INSERT INTO likes (from_user, to_user, type) VALUES ($1, $2, $3)
-     ON CONFLICT (from_user, to_user) DO UPDATE SET type = EXCLUDED.type`,
-    [req.user.id, to_user, type]
-  );
-
-  await pool.query(
-    `INSERT INTO notifications (user_id, actor_id, action) VALUES ($1, $2, $3)`,
-    [to_user, req.user.id, "seni beğendi"]
-  );
-
-  const mutual = await pool.query(
-    `SELECT 1 FROM likes WHERE from_user = $1 AND to_user = $2`,
-    [to_user, req.user.id]
-  );
-
-  let threadId: string | null = null;
-  if (mutual.rows.length > 0) {
-    const [a, b] = sortPair(req.user.id, to_user);
-    const th = await pool.query(
-      `INSERT INTO chat_threads (user_a, user_b) VALUES ($1, $2)
-       ON CONFLICT (user_a, user_b) DO NOTHING
-       RETURNING id`,
-      [a, b]
+    await pool.query(
+      `INSERT INTO likes (from_user, to_user, type, created_at) VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (from_user, to_user) DO UPDATE SET type = EXCLUDED.type, created_at = NOW()`,
+      [req.user.id, to_user, type]
     );
-    if (th.rows[0]) threadId = String(th.rows[0].id);
-    else {
-      const ex = await pool.query(`SELECT id FROM chat_threads WHERE user_a = $1 AND user_b = $2`, [a, b]);
-      threadId = ex.rows[0] ? String(ex.rows[0].id) : null;
-    }
-  }
 
-  res.json({ ok: true, matched: mutual.rows.length > 0, thread_id: threadId });
+    let matched = false;
+    let threadId: string | null = null;
+
+    if (type === "like") {
+      await pool.query(
+        `INSERT INTO notifications (user_id, actor_id, action) VALUES ($1, $2, $3)`,
+        [to_user, req.user.id, "seni beğendi"]
+      );
+
+      const mutual = await pool.query(
+        `SELECT 1 FROM likes WHERE from_user = $1 AND to_user = $2 AND type = 'like'`,
+        [to_user, req.user.id]
+      );
+
+      if (mutual.rows.length > 0) {
+        matched = true;
+        const [a, b] = sortPair(req.user.id, to_user);
+        const th = await pool.query(
+          `INSERT INTO chat_threads (user_a, user_b) VALUES ($1, $2)
+           ON CONFLICT (user_a, user_b) DO NOTHING
+           RETURNING id`,
+          [a, b]
+        );
+        if (th.rows[0]) threadId = String(th.rows[0].id);
+        else {
+          const ex = await pool.query(
+            `SELECT id FROM chat_threads WHERE user_a = $1 AND user_b = $2`,
+            [a, b]
+          );
+          threadId = ex.rows[0] ? String(ex.rows[0].id) : null;
+        }
+      }
+    }
+
+    res.json({ ok: true, matched, thread_id: threadId });
+  } catch (e) {
+    console.error("[likes POST] hata:", e);
+    res.status(500).json({ error: "Oylama kaydedilemedi" });
+  }
+});
+
+// --- GEÇMİŞ KARARLARIM (DECISION HISTORY) ---
+app.get("/api/decisions", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const filter = String(req.query.filter || "all").toLowerCase();
+
+    let extraClause = "";
+    if (filter === "like") extraClause = ` AND l.type = 'like'`;
+    else if (filter === "pass") extraClause = ` AND l.type = 'pass'`;
+    else if (filter === "matched") {
+      extraClause = ` AND l.type = 'like' AND EXISTS (SELECT 1 FROM likes l2 WHERE l2.from_user = l.to_user AND l2.to_user = $1 AND l2.type = 'like')`;
+    }
+
+    const r = await pool.query(
+      `SELECT l.to_user AS target_user_id, l.type, l.created_at,
+              u.name, u.city, u.birth_date, u.is_verified,
+              COALESCE((SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1), u.avatar_url) AS avatar_url,
+              p.live_vibe,
+              EXISTS (SELECT 1 FROM likes l2 WHERE l2.from_user = l.to_user AND l2.to_user = $1 AND l2.type = 'like') AND l.type = 'like' AS matched,
+              (SELECT id FROM chat_threads ct WHERE (ct.user_a = $1 AND ct.user_b = l.to_user) OR (ct.user_b = $1 AND ct.user_a = l.to_user) LIMIT 1) AS thread_id
+       FROM likes l
+       JOIN users u ON u.id = l.to_user
+       LEFT JOIN user_profiles p ON p.user_id = u.id
+       WHERE l.from_user = $1
+         AND u.is_banned = FALSE
+         AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = $1)
+         AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = $1)
+         ${extraClause}
+       ORDER BY l.created_at DESC
+       LIMIT 100`,
+      [uid]
+    );
+
+    res.json(
+      r.rows.map((row) => ({
+        target_user_id: row.target_user_id,
+        type: row.type as "like" | "pass",
+        created_at: row.created_at,
+        name: row.name,
+        city: row.city,
+        age: ageFromBirth(row.birth_date),
+        avatar_url: row.avatar_url,
+        is_verified: Boolean(row.is_verified),
+        live_vibe: row.live_vibe || null,
+        matched: Boolean(row.matched),
+        thread_id: row.thread_id || null,
+      }))
+    );
+  } catch (e) {
+    console.error("[decisions GET] hata:", e);
+    res.status(500).json({ error: "Geçmiş kararlar alınamadı" });
+  }
+});
+
+app.patch("/api/decisions/:targetUserId", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const targetUserId = String(req.params.targetUserId);
+    const { type } = req.body as { type?: "like" | "pass" | "reset" };
+
+    if (!type || !["like", "pass", "reset"].includes(type)) {
+      return res.status(400).json({ error: "Geçersiz karar türü" });
+    }
+
+    if (type === "reset") {
+      await pool.query(`DELETE FROM likes WHERE from_user = $1 AND to_user = $2`, [uid, targetUserId]);
+      return res.json({ ok: true, type: "reset", matched: false, thread_id: null });
+    }
+
+    await pool.query(
+      `INSERT INTO likes (from_user, to_user, type, created_at) VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (from_user, to_user) DO UPDATE SET type = EXCLUDED.type, created_at = NOW()`,
+      [uid, targetUserId, type]
+    );
+
+    let matched = false;
+    let threadId: string | null = null;
+    if (type === "like") {
+      const mutual = await pool.query(
+        `SELECT 1 FROM likes WHERE from_user = $1 AND to_user = $2 AND type = 'like'`,
+        [targetUserId, uid]
+      );
+      if (mutual.rows.length > 0) {
+        matched = true;
+        const [a, b] = sortPair(uid, targetUserId);
+        const th = await pool.query(
+          `INSERT INTO chat_threads (user_a, user_b) VALUES ($1, $2)
+           ON CONFLICT (user_a, user_b) DO NOTHING RETURNING id`,
+          [a, b]
+        );
+        if (th.rows[0]) threadId = String(th.rows[0].id);
+        else {
+          const ex = await pool.query(
+            `SELECT id FROM chat_threads WHERE user_a = $1 AND user_b = $2`,
+            [a, b]
+          );
+          threadId = ex.rows[0] ? String(ex.rows[0].id) : null;
+        }
+      }
+    }
+
+    res.json({ ok: true, type, matched, thread_id: threadId });
+  } catch (e) {
+    console.error("[decisions PATCH] hata:", e);
+    res.status(500).json({ error: "Karar güncellenemedi" });
+  }
+});
+
+// --- CHAT + OKUNDU / İLETİLDİ + KARŞILIKLI GİZLİLİK + OKUNMAMIŞ SAYACI ---
+
+app.get("/api/chat/unread-count", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const r = await pool.query(
+      `SELECT COUNT(*)::int AS count
+       FROM messages m
+       JOIN chat_threads t ON t.id = m.thread_id
+       WHERE (t.user_a = $1 OR t.user_b = $1)
+         AND m.sender_id != $1
+         AND m.read_at IS NULL`,
+      [uid]
+    );
+    res.json({ count: r.rows[0]?.count || 0 });
+  } catch (e) {
+    console.error("[chat/unread-count] hata:", e);
+    res.json({ count: 0 });
+  }
 });
 
 app.get("/api/chat/threads", requireLogin, async (req, res) => {
-  if (!req.user) return res.status(401).end();
-  const uid = req.user.id;
-  const r = await pool.query(
-    `SELECT t.id, t.created_at,
-            CASE WHEN t.user_a = $1 THEN t.user_b ELSE t.user_a END AS other_id
-     FROM chat_threads t
-     WHERE t.user_a = $1 OR t.user_b = $1
-     ORDER BY t.created_at DESC`,
-    [uid]
-  );
-  const out = [];
-  for (const row of r.rows) {
-    const otherId = row.other_id as string;
-    const u = await pool.query("SELECT id, name, avatar_url, city FROM users WHERE id = $1", [otherId]);
-    const last = await pool.query(
-      `SELECT body, created_at FROM messages WHERE thread_id = $1 ORDER BY created_at DESC LIMIT 1`,
-      [row.id]
+  try {
+    const uid = req.user!.id;
+    const myReceiptsEnabled = req.user!.read_receipts_enabled !== false;
+
+    const r = await pool.query(
+      `SELECT t.id AS thread_id,
+              t.created_at,
+              u.id AS other_id,
+              u.name AS other_name,
+              u.avatar_url AS other_avatar,
+              u.city AS other_city,
+              u.is_verified AS other_verified,
+              COALESCE(u.read_receipts_enabled, TRUE) AS other_read_receipts,
+              ph.url AS other_first_photo,
+              lm.sender_id AS last_sender_id,
+              lm.body AS last_message,
+              lm.delivered_at AS last_delivered_at,
+              lm.read_at AS last_read_at,
+              lm.created_at AS last_at,
+              (SELECT COUNT(*)::int FROM messages m WHERE m.thread_id = t.id AND m.sender_id != $1 AND m.read_at IS NULL) AS unread_count
+       FROM chat_threads t
+       JOIN users u ON u.id = CASE WHEN t.user_a = $1 THEN t.user_b ELSE t.user_a END
+       LEFT JOIN LATERAL (
+         SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1
+       ) ph ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT sender_id, body, delivered_at, read_at, created_at
+         FROM messages
+         WHERE thread_id = t.id
+         ORDER BY created_at DESC
+         LIMIT 1
+       ) lm ON TRUE
+       WHERE t.user_a = $1 OR t.user_b = $1
+       ORDER BY COALESCE(lm.created_at, t.created_at) DESC`,
+      [uid]
     );
-    out.push({
-      thread_id: row.id,
-      other: u.rows[0],
-      last_message: last.rows[0]?.body ?? null,
-      last_at: last.rows[0]?.created_at ?? null,
+
+    const out = r.rows.map((row) => {
+      const canSeeReceipts = myReceiptsEnabled && row.other_read_receipts !== false;
+      let lastStatus: "sent" | "delivered" | "read" | "unread" | null = null;
+      if (row.last_message != null) {
+        if (row.last_sender_id === uid) {
+          if (canSeeReceipts && row.last_read_at) lastStatus = "read";
+          else if (row.last_delivered_at) lastStatus = "delivered";
+          else lastStatus = "sent";
+        } else {
+          lastStatus = row.unread_count > 0 ? "unread" : "read";
+        }
+      }
+
+      return {
+        thread_id: row.thread_id,
+        other: {
+          id: row.other_id,
+          name: row.other_name,
+          avatar_url: optimizeServerImageUrl(row.other_first_photo || row.other_avatar, "avatar"),
+          city: row.other_city,
+          is_verified: Boolean(row.other_verified),
+        },
+        last_message: row.last_message ?? null,
+        last_sender_id: row.last_sender_id ?? null,
+        last_status: lastStatus,
+        last_at: row.last_at ?? null,
+        unread_count: row.unread_count || 0,
+        can_see_read_receipts: canSeeReceipts,
+      };
     });
+
+    res.json(out);
+  } catch (e) {
+    console.error("[chat/threads] hata:", e);
+    res.status(500).json({ error: "Sohbetler alınamadı" });
   }
-  res.json(out);
 });
 
 app.get("/api/chat/:threadId/messages", requireLogin, async (req, res) => {
-  if (!req.user) return res.status(401).end();
-  const { threadId } = req.params;
-  const p = await pool.query(
-    `SELECT id FROM chat_threads WHERE id = $1 AND (user_a = $2 OR user_b = $2)`,
-    [threadId, req.user.id]
-  );
-  if (!p.rows.length) return res.status(403).json({ error: "Erişim yok" });
-  const m = await pool.query(
-    `SELECT id, sender_id, body, created_at FROM messages WHERE thread_id = $1 ORDER BY created_at ASC`,
-    [threadId]
-  );
-  res.json(m.rows);
+  try {
+    const uid = req.user!.id;
+    const { threadId } = req.params;
+    const p = await pool.query(
+      `SELECT id, user_a, user_b FROM chat_threads WHERE id = $1 AND (user_a = $2 OR user_b = $2)`,
+      [threadId, uid]
+    );
+    if (!p.rows.length) return res.status(403).json({ error: "Erişim yok" });
+
+    const thread = p.rows[0];
+    const otherId = thread.user_a === uid ? thread.user_b : thread.user_a;
+
+    // Gelen okunmamış mesajları okundu işaretle (okunmamış sayacı temizlenir)
+    await pool.query(
+      `UPDATE messages SET read_at = NOW(), delivered_at = COALESCE(delivered_at, NOW())
+       WHERE thread_id = $1 AND sender_id != $2 AND read_at IS NULL`,
+      [threadId, uid]
+    );
+
+    const [otherRes, msgRes] = await Promise.all([
+      pool.query(
+        `SELECT u.id, u.name, u.avatar_url, u.city, u.is_verified, u.last_active_at,
+                u.personality_humor, u.personality_energy, u.personality_lifestyle,
+                u.personality_first_step, u.personality_love_language, u.personality_weekend,
+                COALESCE(u.read_receipts_enabled, TRUE) AS read_receipts_enabled,
+                p.live_vibe, p.looking_for, p.lifestyle_tags, p.favorite_activities, p.sports,
+                (SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1) AS first_photo
+         FROM users u
+         LEFT JOIN user_profiles p ON p.user_id = u.id
+         WHERE u.id = $1`,
+        [otherId]
+      ),
+      pool.query(
+        `SELECT id, sender_id, body, delivered_at, read_at, created_at
+         FROM messages WHERE thread_id = $1 ORDER BY created_at ASC`,
+        [threadId]
+      ),
+    ]);
+
+    const otherRow = otherRes.rows[0] || null;
+    // KARŞILIKLI GİZLİLİK KURALI: Her iki taraf da açmadıysa okundu bilgisi gizlenir
+    const canSeeReadReceipts =
+      req.user!.read_receipts_enabled !== false &&
+      (otherRow ? otherRow.read_receipts_enabled !== false : true);
+
+    const messages = msgRes.rows.map((m) => {
+      const effectiveReadAt = canSeeReadReceipts ? m.read_at : null;
+      const status: "sent" | "delivered" | "read" = effectiveReadAt
+        ? "read"
+        : m.delivered_at
+          ? "delivered"
+          : "sent";
+      return {
+        id: m.id,
+        sender_id: m.sender_id,
+        body: m.body,
+        created_at: m.created_at,
+        delivered_at: m.delivered_at,
+        read_at: effectiveReadAt,
+        status,
+      };
+    });
+
+    res.json({
+      messages,
+      can_see_read_receipts: canSeeReadReceipts,
+      other: otherRow
+        ? {
+            id: otherRow.id,
+            name: otherRow.name,
+            avatar_url: optimizeServerImageUrl(otherRow.first_photo || otherRow.avatar_url, "avatar"),
+            city: otherRow.city,
+            is_verified: Boolean(otherRow.is_verified),
+            last_active_at: otherRow.last_active_at || null,
+            live_vibe: otherRow.live_vibe || null,
+            looking_for: otherRow.looking_for || null,
+            lifestyle_tags: otherRow.lifestyle_tags || [],
+            favorite_activities: otherRow.favorite_activities || [],
+            sports: otherRow.sports || [],
+            personality_humor: otherRow.personality_humor ?? 50,
+            personality_energy: otherRow.personality_energy ?? 50,
+            personality_lifestyle: otherRow.personality_lifestyle ?? 50,
+            personality_first_step: otherRow.personality_first_step ?? 50,
+            personality_love_language: otherRow.personality_love_language ?? 50,
+            personality_weekend: otherRow.personality_weekend ?? 50,
+          }
+        : null,
+    });
+  } catch (e) {
+    console.error("[chat/messages GET] hata:", e);
+    res.status(500).json({ error: "Mesajlar alınamadı" });
+  }
+});
+
+app.post("/api/chat/:threadId/read", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const { threadId } = req.params;
+    const p = await pool.query(
+      `SELECT id FROM chat_threads WHERE id = $1 AND (user_a = $2 OR user_b = $2)`,
+      [threadId, uid]
+    );
+    if (!p.rows.length) return res.status(403).json({ error: "Erişim yok" });
+
+    await pool.query(
+      `UPDATE messages SET read_at = NOW(), delivered_at = COALESCE(delivered_at, NOW())
+       WHERE thread_id = $1 AND sender_id != $2 AND read_at IS NULL`,
+      [threadId, uid]
+    );
+    const ablyKey = process.env.ably_token;
+    if (ablyKey && req.user!.read_receipts_enabled !== false) {
+      try {
+        const rest = new AblyRest({ key: ablyKey });
+        await rest.channels.get(`chat:${threadId}`).publish("read", { reader_id: uid, read_at: new Date().toISOString() });
+      } catch {
+        /* ignore */
+      }
+    }
+    res.json({ ok: true });
+  } catch (e) {
+    console.error("[chat/read POST] hata:", e);
+    res.status(500).json({ error: "Okundu işareti kaydedilemedi" });
+  }
+});
+
+/** Anti-Ghosting: Nazik Kapanış — karşı tarafı havada bırakmadan saygılı bir veda mesajı gönderir */
+app.post("/api/chat/:threadId/close", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const { threadId } = req.params;
+    const { note } = req.body as { note?: string };
+    const p = await pool.query(
+      `SELECT id, user_a, user_b FROM chat_threads WHERE id = $1 AND (user_a = $2 OR user_b = $2)`,
+      [threadId, uid]
+    );
+    if (!p.rows.length) return res.status(403).json({ error: "Erişim yok" });
+    const otherId = p.rows[0].user_a === uid ? p.rows[0].user_b : p.rows[0].user_a;
+
+    const cleanNote =
+      typeof note === "string" && note.trim()
+        ? note.trim().slice(0, 280)
+        : "Tanıştığıma memnun oldum ama aradığım enerjiyi hissedemedim. Sana harika bir yolculuk dilerim! ✨";
+
+    await pool.query(
+      `INSERT INTO messages (thread_id, sender_id, body, delivered_at) VALUES ($1, $2, $3, NOW())`,
+      [threadId, uid, `🕊️ ${cleanNote}`]
+    );
+    await pool.query(
+      `INSERT INTO likes (from_user, to_user, type, created_at) VALUES ($1, $2, 'pass', NOW())
+       ON CONFLICT (from_user, to_user) DO UPDATE SET type = 'pass', created_at = NOW()`,
+      [uid, otherId]
+    );
+    res.json({ ok: true });
+  } catch (e) {
+    console.error("[chat/close POST] hata:", e);
+    res.status(500).json({ error: "Sohbet kapatılamadı" });
+  }
 });
 
 app.post("/api/chat/:threadId/messages", requireLogin, async (req, res) => {
-  if (!req.user) return res.status(401).end();
-  const { threadId } = req.params;
-  const { body } = req.body as { body?: string };
-  if (!body?.trim()) return res.status(400).json({ error: "Mesaj boş" });
-  const p = await pool.query(
-    `SELECT id FROM chat_threads WHERE id = $1 AND (user_a = $2 OR user_b = $2)`,
-    [threadId, req.user.id]
-  );
-  if (!p.rows.length) return res.status(403).json({ error: "Erişim yok" });
-  const ins = await pool.query(
-    `INSERT INTO messages (thread_id, sender_id, body) VALUES ($1, $2, $3) RETURNING *`,
-    [threadId, req.user.id, body.trim()]
-  );
-  const ablyKey = process.env.ably_token;
-  if (ablyKey) {
-    try {
-      const rest = new AblyRest({ key: ablyKey });
-      const channel = rest.channels.get(`chat:${threadId}`);
-      await channel.publish("message", ins.rows[0]);
-    } catch (e) {
-      console.error("Ably publish", e);
+  try {
+    if (!req.user) return res.status(401).end();
+    const { threadId } = req.params;
+    const { body } = req.body as { body?: string };
+    if (!body?.trim()) return res.status(400).json({ error: "Mesaj boş" });
+    const p = await pool.query(
+      `SELECT id FROM chat_threads WHERE id = $1 AND (user_a = $2 OR user_b = $2)`,
+      [threadId, req.user.id]
+    );
+    if (!p.rows.length) return res.status(403).json({ error: "Erişim yok" });
+    const ins = await pool.query(
+      `INSERT INTO messages (thread_id, sender_id, body, delivered_at) VALUES ($1, $2, $3, NOW()) RETURNING *`,
+      [threadId, req.user.id, body.trim()]
+    );
+    const msg = {
+      ...ins.rows[0],
+      read_at: null,
+      status: "delivered" as const,
+    };
+    const ablyKey = process.env.ably_token;
+    if (ablyKey) {
+      try {
+        const rest = new AblyRest({ key: ablyKey });
+        const channel = rest.channels.get(`chat:${threadId}`);
+        await channel.publish("message", msg);
+      } catch (e) {
+        console.error("Ably publish", e);
+      }
     }
+    res.json(msg);
+  } catch (e) {
+    console.error("[chat/messages POST] hata:", e);
+    res.status(500).json({ error: "Mesaj gönderilemedi" });
   }
-  res.json(ins.rows[0]);
 });
 
 app.post("/api/chat/threads", requireLogin, async (req, res) => {
@@ -1096,37 +2129,252 @@ app.get("/api/ably/token", requireLogin, async (req, res) => {
   }
 });
 
-app.get("/api/vibe/posts", requireLogin, async (_req, res) => {
-  const r = await pool.query(
-    `SELECT p.*, u.name AS author_name, u.avatar_url AS author_avatar, u.city AS author_city
-     FROM vibe_posts p
-     JOIN users u ON u.id = p.user_id
-     ORDER BY p.created_at DESC`
-  );
-  res.json(r.rows);
+app.get("/api/vibe/posts", requireLogin, async (req, res) => {
+  try {
+    const params: unknown[] = [req.user!.id];
+    let boundsClause = "";
+    const minLat = Number(req.query.minLat);
+    const maxLat = Number(req.query.maxLat);
+    const minLng = Number(req.query.minLng);
+    const maxLng = Number(req.query.maxLng);
+    if (
+      Number.isFinite(minLat) &&
+      Number.isFinite(maxLat) &&
+      Number.isFinite(minLng) &&
+      Number.isFinite(maxLng)
+    ) {
+      params.push(minLat, maxLat, minLng, maxLng);
+      boundsClause = ` AND p.lat IS NOT NULL AND p.lng IS NOT NULL AND p.lat BETWEEN $2 AND $3 AND p.lng BETWEEN $4 AND $5`;
+    }
+
+    const r = await pool.query(
+      `SELECT p.id, p.user_id, p.title, p.emoji, p.location_tag,
+              COALESCE(p.lat, u.lat) AS lat,
+              COALESCE(p.lng, u.lng) AS lng,
+              COALESCE(p.category, 'general') AS category,
+              p.expires_at, p.created_at,
+              u.name AS author_name,
+              COALESCE((SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1), u.avatar_url) AS author_avatar,
+              u.city AS author_city,
+              u.is_verified AS author_verified,
+              (SELECT COUNT(*)::int FROM vibe_messages vm WHERE vm.vibe_id = p.id) AS message_count,
+              (SELECT vm.body FROM vibe_messages vm WHERE vm.vibe_id = p.id ORDER BY vm.created_at DESC LIMIT 1) AS last_message
+       FROM vibe_posts p
+       JOIN users u ON u.id = p.user_id
+       WHERE p.is_active = TRUE
+         AND (p.expires_at IS NULL OR p.expires_at > NOW())
+         AND u.is_banned = FALSE
+         AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = $1)
+         AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = $1)
+         ${boundsClause}
+       ORDER BY p.created_at DESC
+       LIMIT 100`,
+      params
+    );
+    res.json(
+      r.rows.map((row) => ({
+        ...row,
+        emoji: resolveVibeEmoji(row.emoji, row.category),
+        author_avatar: optimizeServerImageUrl(row.author_avatar, "avatar"),
+      }))
+    );
+  } catch (e) {
+    console.error("[vibe/posts GET] hata:", e);
+    res.status(500).json({ error: "Vibe akışı yüklenemedi" });
+  }
 });
 
 app.post("/api/vibe/posts", requireLogin, async (req, res) => {
-  if (!req.user) return res.status(401).end();
-  const { title, location_tag } = req.body as { title?: string; location_tag?: string };
-  if (!title?.trim()) return res.status(400).json({ error: "Başlık gerekli" });
-  const ins = await pool.query(
-    `INSERT INTO vibe_posts (user_id, title, location_tag) VALUES ($1, $2, $3) RETURNING *`,
-    [req.user.id, title.trim(), location_tag ?? null]
-  );
-  res.json(ins.rows[0]);
+  try {
+    if (!req.user) return res.status(401).json({ error: "Giriş gerekli" });
+    const { title, emoji, location_tag, lat, lng, category } = req.body as {
+      title?: string;
+      emoji?: string | null;
+      location_tag?: string | null;
+      lat?: number | null;
+      lng?: number | null;
+      category?: string | null;
+    };
+
+    const resolvedEmoji = resolveVibeEmoji(emoji, category);
+    const rawTitle = typeof title === "string" ? title.trim() : "";
+    const cleanTitle = rawTitle || `${resolvedEmoji} Buradayım!`;
+    if (cleanTitle.length > 240) {
+      return res.status(400).json({ error: "Vibe başlığı en fazla 240 karakter olabilir." });
+    }
+
+    const cleanLoc =
+      typeof location_tag === "string" && location_tag.trim()
+        ? location_tag.trim()
+        : req.user.city || "İstanbul";
+
+    const parsedLat = lat != null && Number.isFinite(Number(lat)) ? Number(lat) : req.user.lat ?? 41.0082;
+    const parsedLng = lng != null && Number.isFinite(Number(lng)) ? Number(lng) : req.user.lng ?? 28.9784;
+    const cleanCategory = typeof category === "string" && category.trim() ? category.trim() : "general";
+
+    const settings = await getAppSettings();
+    const ttlHours = Math.max(1, Number(settings.vibe_ttl_hours) || 24);
+    const expiresAt = new Date(Date.now() + ttlHours * 60 * 60 * 1000);
+
+    const ins = await pool.query(
+      `INSERT INTO vibe_posts (user_id, title, emoji, location_tag, lat, lng, category, expires_at, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)
+       RETURNING *`,
+      [req.user.id, cleanTitle, resolvedEmoji, cleanLoc, parsedLat, parsedLng, cleanCategory, expiresAt]
+    );
+
+    const row = ins.rows[0];
+    const photoRes = await pool.query(
+      `SELECT url FROM user_photos WHERE user_id = $1 ORDER BY order_index ASC LIMIT 1`,
+      [req.user.id]
+    );
+
+    res.status(201).json({
+      ...row,
+      emoji: resolvedEmoji,
+      message_count: 0,
+      last_message: null,
+      author_name: req.user.name || "Kullanıcı",
+      author_avatar: optimizeServerImageUrl(photoRes.rows[0]?.url || req.user.avatar_url, "avatar"),
+      author_city: req.user.city || null,
+      author_verified: Boolean(req.user.is_verified),
+    });
+  } catch (e: any) {
+    console.error("[vibe/posts POST] hata:", e);
+    res.status(500).json({
+      error: "Vibe kaydedilirken bir sunucu hatası oluştu. Lütfen tekrar deneyin.",
+      detail: process.env.NODE_ENV !== "production" ? e?.message : undefined,
+    });
+  }
+});
+
+app.delete("/api/vibe/posts/:postId", requireLogin, async (req, res) => {
+  try {
+    const { postId } = req.params;
+    const existing = await pool.query(`SELECT user_id FROM vibe_posts WHERE id = $1`, [postId]);
+    if (!existing.rows[0]) return res.status(404).json({ error: "Vibe bulunamadı" });
+    if (existing.rows[0].user_id !== req.user!.id && req.user!.role !== "admin") {
+      return res.status(403).json({ error: "Bu vibe gönderisini silme yetkiniz yok" });
+    }
+    await pool.query(`DELETE FROM vibe_posts WHERE id = $1`, [postId]);
+    res.json({ ok: true, id: postId });
+  } catch (e) {
+    console.error("[vibe/posts DELETE] hata:", e);
+    res.status(500).json({ error: "Vibe silinemedi" });
+  }
 });
 
 app.get("/api/vibe/posts/:postId", requireLogin, async (req, res) => {
-  const r = await pool.query(
-    `SELECT p.*, u.name AS author_name, u.avatar_url AS author_avatar, u.city AS author_city, u.tags AS author_tags
-     FROM vibe_posts p
-     JOIN users u ON u.id = p.user_id
-     WHERE p.id = $1`,
-    [req.params.postId]
-  );
-  if (!r.rows.length) return res.status(404).json({ error: "Bulunamadı" });
-  res.json(r.rows[0]);
+  try {
+    const r = await pool.query(
+      `SELECT p.*,
+              COALESCE(p.lat, u.lat) AS lat,
+              COALESCE(p.lng, u.lng) AS lng,
+              u.name AS author_name,
+              COALESCE((SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1), u.avatar_url) AS author_avatar,
+              u.city AS author_city,
+              u.tags AS author_tags,
+              u.is_verified AS author_verified,
+              (SELECT COUNT(*)::int FROM vibe_messages vm WHERE vm.vibe_id = p.id) AS message_count
+       FROM vibe_posts p
+       JOIN users u ON u.id = p.user_id
+       WHERE p.id = $1`,
+      [req.params.postId]
+    );
+    if (!r.rows.length) return res.status(404).json({ error: "Bulunamadı" });
+    const postRow = r.rows[0];
+    res.json({
+      ...postRow,
+      emoji: resolveVibeEmoji(postRow.emoji, postRow.category),
+      author_avatar: optimizeServerImageUrl(postRow.author_avatar, "avatar"),
+    });
+  } catch (e) {
+    console.error("[vibe/posts/:postId] hata:", e);
+    res.status(500).json({ error: "Vibe detayı alınamadı" });
+  }
+});
+
+// --- VIBE ORTAK SOHBETİ (GRUP / ETKİNLİK SOHBETİ) ---
+app.get("/api/vibe/posts/:postId/messages", requireLogin, async (req, res) => {
+  try {
+    const { postId } = req.params;
+    const exists = await pool.query(`SELECT id FROM vibe_posts WHERE id = $1`, [postId]);
+    if (!exists.rows.length) return res.status(404).json({ error: "Vibe bulunamadı" });
+
+    const r = await pool.query(
+      `SELECT vm.id, vm.vibe_id, vm.sender_id, vm.body, vm.created_at,
+              u.name AS sender_name,
+              u.is_verified AS sender_verified,
+              COALESCE((SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1), u.avatar_url) AS sender_avatar
+       FROM vibe_messages vm
+       JOIN users u ON u.id = vm.sender_id
+       WHERE vm.vibe_id = $1
+         AND u.is_banned = FALSE
+       ORDER BY vm.created_at ASC
+       LIMIT 200`,
+      [postId]
+    );
+    res.json(r.rows);
+  } catch (e) {
+    console.error("[vibe/messages GET] hata:", e);
+    res.status(500).json({ error: "Vibe sohbet mesajları alınamadı" });
+  }
+});
+
+app.post("/api/vibe/posts/:postId/messages", requireLogin, async (req, res) => {
+  try {
+    const { postId } = req.params;
+    const { body } = req.body as { body?: string };
+    const cleanBody = typeof body === "string" ? body.trim() : "";
+    if (!cleanBody) return res.status(400).json({ error: "Mesaj boş olamaz" });
+    if (cleanBody.length > 500) return res.status(400).json({ error: "Mesaj en fazla 500 karakter olabilir" });
+
+    const postRes = await pool.query(`SELECT id, user_id, title FROM vibe_posts WHERE id = $1`, [postId]);
+    if (!postRes.rows.length) return res.status(404).json({ error: "Vibe bulunamadı" });
+    const post = postRes.rows[0];
+
+    const ins = await pool.query(
+      `INSERT INTO vibe_messages (vibe_id, sender_id, body) VALUES ($1, $2, $3) RETURNING *`,
+      [postId, req.user!.id, cleanBody]
+    );
+
+    const photoRes = await pool.query(
+      `SELECT url FROM user_photos WHERE user_id = $1 ORDER BY order_index ASC LIMIT 1`,
+      [req.user!.id]
+    );
+
+    const enriched = {
+      ...ins.rows[0],
+      sender_name: req.user!.name || "Kullanıcı",
+      sender_avatar: photoRes.rows[0]?.url || req.user!.avatar_url || null,
+      sender_verified: Boolean(req.user!.is_verified),
+    };
+
+    // Vibe sahibine bildirim gönder (kendi mesajı değilse)
+    if (post.user_id && post.user_id !== req.user!.id) {
+      pool
+        .query(
+          `INSERT INTO notifications (user_id, actor_id, action) VALUES ($1, $2, $3)`,
+          [post.user_id, req.user!.id, `vibe sohbetine yazdı: "${cleanBody.slice(0, 40)}"`]
+        )
+        .catch(() => undefined);
+    }
+
+    const ablyKey = process.env.ably_token;
+    if (ablyKey) {
+      try {
+        const rest = new AblyRest({ key: ablyKey });
+        await rest.channels.get(`vibe:${postId}`).publish("message", enriched);
+      } catch (e) {
+        console.error("Ably vibe publish:", e);
+      }
+    }
+
+    res.status(201).json(enriched);
+  } catch (e) {
+    console.error("[vibe/messages POST] hata:", e);
+    res.status(500).json({ error: "Vibe mesajı gönderilemedi" });
+  }
 });
 
 app.get("/api/notifications", requireLogin, async (req, res) => {
@@ -1182,22 +2430,27 @@ app.get("/api/users/:userId", requireLogin, async (req, res) => {
             p.preferred_gender, p.languages, p.looking_for, p.live_vibe, p.personality_type,
             p.alcohol_habit, p.smoking_habit, p.education_level, p.family_plans,
             p.communication_style, p.pets, p.zodiac_sign, p.lifestyle_tags,
-            p.favorite_activities, p.sports,
+            p.favorite_activities, p.sports, p.spotify_username, p.favorite_song, p.favorite_artist, p.music_genres,
+            pc.crossing_count, pc.last_location_name AS crossing_location, pc.last_crossed_at AS crossing_at, pc.spots AS crossing_spots,
             (SELECT type FROM likes WHERE from_user = $1 AND to_user = $2) as existing_vote,
+            (SELECT COUNT(*)::int FROM messages m WHERE m.sender_id = u.id) as sent_msg_count,
             (SELECT COALESCE(json_agg(url ORDER BY order_index ASC), '[]'::json) FROM user_photos WHERE user_id = u.id) as photos
      FROM users u
      LEFT JOIN user_profiles p ON p.user_id = u.id
+     LEFT JOIN path_crossings pc ON (pc.user_a = LEAST($1::uuid, u.id) AND pc.user_b = GREATEST($1::uuid, u.id))
      WHERE u.id = $2`,
     [currentUserId, targetUserId]
   );
   if (!r.rows.length) return res.status(404).json({ error: "Bulunamadı" });
   const row = r.rows[0];
   const u = rowToUser(row);
-  const photosArr = Array.isArray(row.photos) && row.photos.length > 0
+  const rawPhotos: string[] = Array.isArray(row.photos) && row.photos.length > 0
     ? row.photos
     : (u.avatar_url ? [u.avatar_url] : []);
+  const photosArr = rawPhotos.map((url) => optimizeServerImageUrl(url, "detail") || url);
   res.json({
     ...publicOtherUser(u),
+    avatar_url: optimizeServerImageUrl(rawPhotos[0] || u.avatar_url, "card"),
     age: ageFromBirth(u.birth_date),
     photos: photosArr,
     existing_vote: row.existing_vote || null,
@@ -1216,16 +2469,840 @@ app.get("/api/users/:userId", requireLogin, async (req, res) => {
     lifestyle_tags: row.lifestyle_tags || [],
     favorite_activities: row.favorite_activities || [],
     sports: row.sports || [],
+    spotify_username: row.spotify_username || null,
+    favorite_song: row.favorite_song || null,
+    favorite_artist: row.favorite_artist || null,
+    music_genres: row.music_genres || [],
+    free_now_until: row.free_now_until || null,
+    free_now_activity: row.free_now_activity || null,
+    last_active_at: row.last_active_at || null,
+    active_responder: (row.sent_msg_count || 0) >= 2,
+    crossing: row.crossing_count
+      ? {
+          count: row.crossing_count,
+          last_location_name: row.crossing_location || null,
+          last_crossed_at: row.crossing_at || null,
+          spots: Array.isArray(row.crossing_spots) ? row.crossing_spots : [],
+        }
+      : null,
   });
+});
+
+// ============================================================================
+// DAMBULL ÖZEL ÖZELLİKLER:
+// 1) KESİŞEN YOLLAR (Path Crossings)
+// 2) SPOTIFY & MÜZİK RUH İKİZİ (Music Match)
+// 3) GÜNLÜK KAZI KAZAN (Daily Scratch & Direct Chat)
+// 4) KÖR VİBE (Blind Q&A — Önce Kişilik, Fotoğraf Sonra)
+// 5) ŞU AN MÜSAİTİM (2 Saatlik Spontane Buluşma)
+// ============================================================================
+
+async function detectAndRecordCrossings(
+  userId: string,
+  lat: number,
+  lng: number,
+  locationName: string
+): Promise<number> {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return 0;
+
+  // 2.5 km yarıçapındaki aktif kullanıcıları bul
+  const nearby = await pool.query(
+    `SELECT u.id, u.city, u.lat, u.lng,
+            (6371.0 * ACOS(LEAST(1.0, GREATEST(-1.0,
+              COS(RADIANS($2)) * COS(RADIANS(u.lat)) * COS(RADIANS(u.lng) - RADIANS($3))
+              + SIN(RADIANS($2)) * SIN(RADIANS(u.lat))
+            )))) AS dist_km
+     FROM users u
+     WHERE u.id != $1
+       AND u.show_on_map = TRUE
+       AND u.is_banned = FALSE
+       AND u.role != 'admin'
+       AND u.lat IS NOT NULL AND u.lng IS NOT NULL
+       AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = $1)
+       AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = $1)
+     ORDER BY dist_km ASC
+     LIMIT 12`,
+    [userId, lat, lng]
+  );
+
+  // Eğer 2.5 km içinde kimse yoksa en yakın 4 kullanıcıyı kontrol et (sadece ilk kesişim yoksa)
+  const existingCountRes = await pool.query(
+    `SELECT COUNT(*)::int AS c FROM path_crossings WHERE user_a = $1 OR user_b = $1`,
+    [userId]
+  );
+  const hasAny = (existingCountRes.rows[0]?.c || 0) > 0;
+  const candidates = nearby.rows.filter((r) => Number(r.dist_km) <= 2.5);
+  const chosen = candidates.length > 0 ? candidates : !hasAny ? nearby.rows.slice(0, 5) : [];
+
+  let recorded = 0;
+  for (const target of chosen) {
+    const [uA, uB] = sortPair(userId, target.id);
+    const placeLabel =
+      (locationName && locationName.trim()) || target.city || "İstanbul";
+    const spotObj = {
+      place: placeLabel,
+      lat: Number(target.lat || lat),
+      lng: Number(target.lng || lng),
+      at: new Date().toISOString(),
+    };
+
+    const existing = await pool.query(
+      `SELECT id, last_crossed_at, spots FROM path_crossings WHERE user_a = $1 AND user_b = $2`,
+      [uA, uB]
+    );
+
+    if (existing.rows[0]) {
+      const lastTs = new Date(existing.rows[0].last_crossed_at).getTime();
+      // Aynı kişiyle son 2 saat içinde zaten kesişim yazıldıysa şişirme
+      if (Date.now() - lastTs < 2 * 60 * 60 * 1000) continue;
+      const prevSpots = Array.isArray(existing.rows[0].spots) ? existing.rows[0].spots : [];
+      const nextSpots = [spotObj, ...prevSpots].slice(0, 10);
+      await pool.query(
+        `UPDATE path_crossings
+         SET crossing_count = crossing_count + 1,
+             last_location_name = $1,
+             last_lat = $2,
+             last_lng = $3,
+             spots = $4::jsonb,
+             last_crossed_at = NOW()
+         WHERE id = $5`,
+        [placeLabel, lat, lng, JSON.stringify(nextSpots), existing.rows[0].id]
+      );
+      recorded++;
+    } else {
+      await pool.query(
+        `INSERT INTO path_crossings (user_a, user_b, crossing_count, last_location_name, last_lat, last_lng, spots, last_crossed_at)
+         VALUES ($1, $2, 1, $3, $4, $5, $6::jsonb, NOW())
+         ON CONFLICT (user_a, user_b) DO NOTHING`,
+        [uA, uB, placeLabel, lat, lng, JSON.stringify([spotObj])]
+      );
+      recorded++;
+    }
+  }
+  return recorded;
+}
+
+app.post("/api/location/ping", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const { lat, lng, location_name } = req.body as {
+      lat?: number;
+      lng?: number;
+      location_name?: string;
+    };
+    if (lat == null || lng == null || !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lng))) {
+      return res.status(400).json({ error: "Geçerli konum koordinatları gerekli." });
+    }
+    const cleanCity = typeof location_name === "string" && location_name.trim() ? location_name.trim() : null;
+    await pool.query(
+      `UPDATE users SET lat = $1, lng = $2, city = COALESCE($3, city), last_active_at = NOW(), updated_at = NOW() WHERE id = $4`,
+      [Number(lat), Number(lng), cleanCity, uid]
+    );
+    const newCrossings = await detectAndRecordCrossings(
+      uid,
+      Number(lat),
+      Number(lng),
+      cleanCity || req.user!.city || "İstanbul"
+    );
+    res.json({ ok: true, newCrossings });
+  } catch (e) {
+    console.error("[location/ping] hata:", e);
+    res.status(500).json({ error: "Konum güncellenemedi" });
+  }
+});
+
+app.get("/api/crossings", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    // Kullanıcının hiç kesişimi yoksa mevcut konumuna göre yakın kesişimleri otomatik tarayıp oluştur
+    const countCheck = await pool.query(
+      `SELECT COUNT(*)::int AS c FROM path_crossings WHERE user_a = $1 OR user_b = $1`,
+      [uid]
+    );
+    if ((countCheck.rows[0]?.c || 0) === 0) {
+      const myLat = req.user!.lat ?? 41.018;
+      const myLng = req.user!.lng ?? 29.005;
+      await detectAndRecordCrossings(uid, myLat, myLng, req.user!.city || "İstanbul");
+    }
+
+    const r = await pool.query(
+      `SELECT pc.id, pc.crossing_count, pc.last_location_name, pc.last_lat, pc.last_lng,
+              pc.spots, pc.last_crossed_at,
+              u.id AS other_id, u.name, u.city, u.birth_date, u.is_verified, u.avatar_url,
+              p.live_vibe, p.favorite_song,
+              ph.url AS first_photo
+       FROM path_crossings pc
+       JOIN users u ON u.id = CASE WHEN pc.user_a = $1 THEN pc.user_b ELSE pc.user_a END
+       LEFT JOIN user_profiles p ON p.user_id = u.id
+       LEFT JOIN LATERAL (
+         SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1
+       ) ph ON TRUE
+       WHERE (pc.user_a = $1 OR pc.user_b = $1)
+         AND u.is_banned = FALSE
+         AND u.role != 'admin'
+         AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = $1)
+         AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = $1)
+       ORDER BY pc.crossing_count DESC, pc.last_crossed_at DESC
+       LIMIT 60`,
+      [uid]
+    );
+
+    res.json(
+      r.rows.map((row) => ({
+        id: row.id,
+        crossing_count: row.crossing_count,
+        last_location_name: row.last_location_name,
+        last_lat: row.last_lat,
+        last_lng: row.last_lng,
+        spots: Array.isArray(row.spots) ? row.spots : [],
+        last_crossed_at: row.last_crossed_at,
+        user: {
+          id: row.other_id,
+          name: row.name,
+          age: ageFromBirth(row.birth_date),
+          city: row.city,
+          is_verified: Boolean(row.is_verified),
+          avatar_url: optimizeServerImageUrl(row.first_photo || row.avatar_url, "card"),
+          live_vibe: row.live_vibe || null,
+          favorite_song: row.favorite_song || null,
+        },
+      }))
+    );
+  } catch (e) {
+    console.error("[crossings GET] hata:", e);
+    res.status(500).json({ error: "Kesişen yollar yüklenemedi" });
+  }
+});
+
+// 2) SPOTIFY & MÜZİK RUH İKİZİ EŞLEŞMESİ
+app.get("/api/music/matches", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const genreFilter = typeof req.query.genre === "string" ? req.query.genre.trim() : "";
+
+    const myProfRes = await pool.query(
+      `SELECT spotify_username, favorite_song, favorite_artist, music_genres FROM user_profiles WHERE user_id = $1`,
+      [uid]
+    );
+    const myProf = myProfRes.rows[0] || {};
+    const myGenres: string[] = Array.isArray(myProf.music_genres) ? myProf.music_genres : [];
+    const myGenreSet = new Set(myGenres.map((g) => g.toLowerCase()));
+    const myArtist = String(myProf.favorite_artist || "").toLowerCase().trim();
+    const mySong = String(myProf.favorite_song || "").toLowerCase().trim();
+
+    const prefs = await buildPreferenceFilters(uid);
+    const params: unknown[] = [uid];
+    const { whereSql, distanceSelectSql } = appendPreferenceClauses(prefs, params, {
+      applyDistance: false,
+    });
+
+    let genreSql = "";
+    if (genreFilter && genreFilter.toLowerCase() !== "all") {
+      params.push(genreFilter);
+      genreSql = ` AND $${params.length} = ANY(p.music_genres)`;
+    }
+
+    const r = await pool.query(
+      `SELECT u.id, u.name, u.city, u.birth_date, u.is_verified, u.avatar_url, ${distanceSelectSql},
+              p.spotify_username, p.favorite_song, p.favorite_artist, p.music_genres, p.live_vibe,
+              ph.url AS first_photo
+       FROM users u
+       JOIN user_profiles p ON p.user_id = u.id
+       LEFT JOIN LATERAL (
+         SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1
+       ) ph ON TRUE
+       WHERE u.id != $1
+         AND u.is_banned = FALSE
+         AND u.role != 'admin'
+         AND (p.favorite_song IS NOT NULL OR p.spotify_username IS NOT NULL OR (p.music_genres IS NOT NULL AND array_length(p.music_genres, 1) > 0))
+         AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = $1)
+         AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = $1)
+         ${whereSql}
+         ${genreSql}
+       LIMIT 60`,
+      params
+    );
+
+    const scored = r.rows
+      .map((row) => {
+        const theirGenres: string[] = Array.isArray(row.music_genres) ? row.music_genres : [];
+        const sharedGenres = theirGenres.filter((g) => myGenreSet.has(g.toLowerCase()));
+        const theirArtist = String(row.favorite_artist || "").toLowerCase().trim();
+        const theirSong = String(row.favorite_song || "").toLowerCase().trim();
+
+        let score = 62 + sharedGenres.length * 11;
+        if (myArtist && theirArtist && (theirArtist.includes(myArtist) || myArtist.includes(theirArtist))) {
+          score += 18;
+        }
+        if (mySong && theirSong && (theirSong.includes(mySong) || mySong.includes(theirSong))) {
+          score += 15;
+        }
+        if (myGenres.length === 0) {
+          score = 72 + (theirGenres.length * 5) + (row.spotify_username ? 6 : 0);
+        }
+        score = Math.min(99, Math.max(58, score));
+
+        return {
+          id: row.id,
+          name: row.name,
+          age: ageFromBirth(row.birth_date),
+          city: row.city,
+          distance_km: row.distance_km != null ? Number(Number(row.distance_km).toFixed(1)) : null,
+          is_verified: Boolean(row.is_verified),
+          avatar_url: optimizeServerImageUrl(row.first_photo || row.avatar_url, "card"),
+          live_vibe: row.live_vibe || null,
+          spotify_username: row.spotify_username || null,
+          favorite_song: row.favorite_song || null,
+          favorite_artist: row.favorite_artist || null,
+          music_genres: theirGenres,
+          shared_genres: sharedGenres,
+          music_match_score: score,
+        };
+      })
+      .sort((a, b) => b.music_match_score - a.music_match_score);
+
+    res.json({
+      myMusic: {
+        spotify_username: myProf.spotify_username || null,
+        favorite_song: myProf.favorite_song || null,
+        favorite_artist: myProf.favorite_artist || null,
+        music_genres: myGenres,
+      },
+      matches: scored,
+    });
+  } catch (e) {
+    console.error("[music/matches GET] hata:", e);
+    res.status(500).json({ error: "Müzik eşleşmeleri yüklenemedi" });
+  }
+});
+
+// 3) GÜNLÜK KAZI KAZAN (Daily Scratch-Off Match & Instant Direct Message)
+app.get("/api/scratch/today", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+
+    let scratchRes = await pool.query(
+      `SELECT * FROM daily_scratches WHERE user_id = $1 AND scratch_date = CURRENT_DATE LIMIT 1`,
+      [uid]
+    );
+
+    if (!scratchRes.rows[0]) {
+      const prefs = await buildPreferenceFilters(uid);
+      const params: unknown[] = [uid];
+      const { whereSql } = appendPreferenceClauses(prefs, params, { applyDistance: false });
+
+      // Tercihlere uyan, daha önce kazı kazan yapılmamış rastgele bir profil seç
+      let pickRes = await pool.query(
+        `SELECT u.id FROM users u
+         WHERE u.id != $1
+           AND u.is_banned = FALSE
+           AND u.role != 'admin'
+           AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = $1)
+           AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = $1)
+           AND u.id NOT IN (SELECT target_user_id FROM daily_scratches WHERE user_id = $1)
+           ${whereSql}
+         ORDER BY RANDOM()
+         LIMIT 1`,
+        params
+      );
+
+      // Eğer herkesi tüketmişse genel havuzdan tekrar seç
+      if (!pickRes.rows[0]) {
+        pickRes = await pool.query(
+          `SELECT u.id FROM users u
+           WHERE u.id != $1 AND u.is_banned = FALSE AND u.role != 'admin'
+             AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = $1)
+             AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = $1)
+           ORDER BY RANDOM() LIMIT 1`,
+          [uid]
+        );
+      }
+
+      if (!pickRes.rows[0]) {
+        return res.json({ available: false, scratch: null, streak: 0 });
+      }
+
+      scratchRes = await pool.query(
+        `INSERT INTO daily_scratches (user_id, target_user_id, scratch_date, revealed)
+         VALUES ($1, $2, CURRENT_DATE, FALSE)
+         ON CONFLICT (user_id, scratch_date) DO UPDATE SET user_id = EXCLUDED.user_id
+         RETURNING *`,
+        [uid, pickRes.rows[0].id]
+      );
+    }
+
+    const sc = scratchRes.rows[0];
+    const [targetRes, streakRes] = await Promise.all([
+      pool.query(
+        `SELECT u.id, u.name, u.city, u.birth_date, u.bio, u.is_verified, u.avatar_url,
+                u.personality_humor, u.personality_energy, u.personality_lifestyle,
+                u.personality_first_step, u.personality_love_language, u.personality_weekend,
+                p.live_vibe, p.looking_for, p.favorite_song, p.spotify_username, p.lifestyle_tags,
+                ph.url AS first_photo
+         FROM users u
+         LEFT JOIN user_profiles p ON p.user_id = u.id
+         LEFT JOIN LATERAL (
+           SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1
+         ) ph ON TRUE
+         WHERE u.id = $1`,
+        [sc.target_user_id]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS c FROM daily_scratches WHERE user_id = $1 AND revealed = TRUE`,
+        [uid]
+      ),
+    ]);
+
+    const t = targetRes.rows[0];
+    if (!t) return res.json({ available: false, scratch: null, streak: 0 });
+
+    res.json({
+      available: true,
+      streak: streakRes.rows[0]?.c || 0,
+      scratch: {
+        id: sc.id,
+        scratch_date: sc.scratch_date,
+        revealed: Boolean(sc.revealed),
+        matched_action: sc.matched_action || null,
+        thread_id: sc.thread_id || null,
+        hint: {
+          city: t.city || "İstanbul",
+          live_vibe: t.live_vibe || "🔥 Gizemli Enerji",
+          favorite_song: t.favorite_song || null,
+        },
+        target: sc.revealed
+          ? {
+              id: t.id,
+              name: t.name,
+              age: ageFromBirth(t.birth_date),
+              city: t.city,
+              bio: t.bio,
+              is_verified: Boolean(t.is_verified),
+              avatar_url: optimizeServerImageUrl(t.first_photo || t.avatar_url, "detail"),
+              live_vibe: t.live_vibe || null,
+              looking_for: t.looking_for || null,
+              favorite_song: t.favorite_song || null,
+              spotify_username: t.spotify_username || null,
+              lifestyle_tags: t.lifestyle_tags || [],
+              personality_humor: t.personality_humor ?? 50,
+              personality_energy: t.personality_energy ?? 50,
+              personality_lifestyle: t.personality_lifestyle ?? 50,
+              personality_first_step: t.personality_first_step ?? 50,
+              personality_love_language: t.personality_love_language ?? 50,
+              personality_weekend: t.personality_weekend ?? 50,
+            }
+          : null,
+      },
+    });
+  } catch (e) {
+    console.error("[scratch/today GET] hata:", e);
+    res.status(500).json({ error: "Günlük kazı kazan yüklenemedi" });
+  }
+});
+
+app.post("/api/scratch/reveal", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const upd = await pool.query(
+      `UPDATE daily_scratches SET revealed = TRUE WHERE user_id = $1 AND scratch_date = CURRENT_DATE RETURNING *`,
+      [uid]
+    );
+    if (!upd.rows[0]) return res.status(404).json({ error: "Bugünün kartı bulunamadı." });
+    const sc = upd.rows[0];
+    const targetRes = await pool.query(
+      `SELECT u.id, u.name, u.city, u.birth_date, u.bio, u.is_verified, u.avatar_url,
+              u.personality_humor, u.personality_energy, u.personality_lifestyle,
+              u.personality_first_step, u.personality_love_language, u.personality_weekend,
+              p.live_vibe, p.looking_for, p.favorite_song, p.spotify_username, p.lifestyle_tags,
+              ph.url AS first_photo
+       FROM users u
+       LEFT JOIN user_profiles p ON p.user_id = u.id
+       LEFT JOIN LATERAL (
+         SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1
+       ) ph ON TRUE
+       WHERE u.id = $1`,
+      [sc.target_user_id]
+    );
+    const t = targetRes.rows[0];
+    res.json({
+      ok: true,
+      target: t
+        ? {
+            id: t.id,
+            name: t.name,
+            age: ageFromBirth(t.birth_date),
+            city: t.city,
+            bio: t.bio,
+            is_verified: Boolean(t.is_verified),
+            avatar_url: optimizeServerImageUrl(t.first_photo || t.avatar_url, "detail"),
+            live_vibe: t.live_vibe || null,
+            looking_for: t.looking_for || null,
+            favorite_song: t.favorite_song || null,
+            spotify_username: t.spotify_username || null,
+            lifestyle_tags: t.lifestyle_tags || [],
+            personality_humor: t.personality_humor ?? 50,
+            personality_energy: t.personality_energy ?? 50,
+            personality_lifestyle: t.personality_lifestyle ?? 50,
+            personality_first_step: t.personality_first_step ?? 50,
+            personality_love_language: t.personality_love_language ?? 50,
+            personality_weekend: t.personality_weekend ?? 50,
+          }
+        : null,
+    });
+  } catch (e) {
+    console.error("[scratch/reveal POST] hata:", e);
+    res.status(500).json({ error: "Kart açılamadı" });
+  }
+});
+
+app.post("/api/scratch/connect", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const scRes = await pool.query(
+      `SELECT * FROM daily_scratches WHERE user_id = $1 AND scratch_date = CURRENT_DATE LIMIT 1`,
+      [uid]
+    );
+    const sc = scRes.rows[0];
+    if (!sc) return res.status(404).json({ error: "Bugünün kartı bulunamadı." });
+
+    const targetId = sc.target_user_id as string;
+    await pool.query(
+      `INSERT INTO likes (from_user, to_user, type, created_at) VALUES ($1, $2, 'like', NOW())
+       ON CONFLICT (from_user, to_user) DO UPDATE SET type = 'like', created_at = NOW()`,
+      [uid, targetId]
+    );
+    await pool.query(
+      `INSERT INTO likes (from_user, to_user, type, created_at) VALUES ($1, $2, 'like', NOW())
+       ON CONFLICT (from_user, to_user) DO NOTHING`,
+      [targetId, uid]
+    );
+
+    const [a, b] = sortPair(uid, targetId);
+    let threadId: string | null = null;
+    const th = await pool.query(
+      `INSERT INTO chat_threads (user_a, user_b) VALUES ($1, $2) ON CONFLICT (user_a, user_b) DO NOTHING RETURNING id`,
+      [a, b]
+    );
+    if (th.rows[0]) threadId = String(th.rows[0].id);
+    else {
+      const ex = await pool.query(`SELECT id FROM chat_threads WHERE user_a = $1 AND user_b = $2`, [a, b]);
+      threadId = ex.rows[0] ? String(ex.rows[0].id) : null;
+    }
+
+    await pool.query(
+      `UPDATE daily_scratches SET revealed = TRUE, matched_action = 'chat', thread_id = $1 WHERE id = $2`,
+      [threadId, sc.id]
+    );
+
+    await pool.query(
+      `INSERT INTO notifications (user_id, actor_id, action) VALUES ($1, $2, $3)`,
+      [targetId, uid, "günlük Kazı Kazan'da seni açtı ve eşleşti! 🎟️✨"]
+    );
+
+    res.json({ ok: true, thread_id: threadId });
+  } catch (e) {
+    console.error("[scratch/connect POST] hata:", e);
+    res.status(500).json({ error: "Eşleşme başlatılamadı" });
+  }
+});
+
+app.post("/api/scratch/skip", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    await pool.query(
+      `UPDATE daily_scratches SET revealed = TRUE, matched_action = 'skip' WHERE user_id = $1 AND scratch_date = CURRENT_DATE`,
+      [uid]
+    );
+    res.json({ ok: true });
+  } catch (e) {
+    console.error("[scratch/skip POST] hata:", e);
+    res.status(500).json({ error: "İşlem kaydedilemedi" });
+  }
+});
+
+// 4) KÖR VİBE (Blind Q&A — Önce Kişilik, Fotoğraf Sonra!)
+const BLIND_PROMPTS = [
+  {
+    key: "first_date_vibe",
+    title_tr: "Mükemmel ilk buluşma nasıl olmalı?",
+    title_en: "What's your ideal first date?",
+    emoji: "☕",
+  },
+  {
+    key: "late_night_2am",
+    title_tr: "Gece 02:00'de uykun kaçsa ne yaparsın?",
+    title_en: "It's 2 AM and you can't sleep — what do you do?",
+    emoji: "🌙",
+  },
+  {
+    key: "green_flag",
+    title_tr: "Birinde seni anında etkileyen yeşil bayrak (green flag) nedir?",
+    title_en: "What's an instant green flag for you?",
+    emoji: "💚",
+  },
+];
+
+app.get("/api/blind-vibe", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const promptKey = typeof req.query.prompt === "string" ? req.query.prompt.trim() : "first_date_vibe";
+    const prefs = await buildPreferenceFilters(uid);
+    const params: unknown[] = [uid, promptKey];
+    const { whereSql } = appendPreferenceClauses(prefs, params, { applyDistance: false });
+
+    const [myRes, othersRes] = await Promise.all([
+      pool.query(`SELECT prompt_key, answer_text FROM blind_vibe_answers WHERE user_id = $1`, [uid]),
+      pool.query(
+        `SELECT b.id, b.user_id, b.prompt_key, b.answer_text, b.updated_at,
+                u.name, u.city, u.birth_date, u.avatar_url, u.is_verified,
+                p.live_vibe, p.zodiac_sign,
+                ph.url AS first_photo,
+                EXISTS (SELECT 1 FROM chat_threads ct WHERE (ct.user_a = LEAST($1::uuid, u.id) AND ct.user_b = GREATEST($1::uuid, u.id))) AS is_unlocked
+         FROM blind_vibe_answers b
+         JOIN users u ON u.id = b.user_id
+         LEFT JOIN user_profiles p ON p.user_id = u.id
+         LEFT JOIN LATERAL (
+           SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1
+         ) ph ON TRUE
+         WHERE b.user_id != $1
+           AND b.prompt_key = $2
+           AND u.is_banned = FALSE
+           AND u.role != 'admin'
+           AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = $1)
+           AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = $1)
+           ${whereSql}
+         ORDER BY b.updated_at DESC
+         LIMIT 30`,
+        params
+      ),
+    ]);
+
+    const myAnswers: Record<string, string> = {};
+    for (const r of myRes.rows) myAnswers[r.prompt_key] = r.answer_text;
+
+    res.json({
+      prompts: BLIND_PROMPTS,
+      myAnswers,
+      cards: othersRes.rows.map((row) => ({
+        id: row.id,
+        user_id: row.user_id,
+        prompt_key: row.prompt_key,
+        answer_text: row.answer_text,
+        updated_at: row.updated_at,
+        age: ageFromBirth(row.birth_date),
+        city: row.city || "İstanbul",
+        zodiac_sign: row.zodiac_sign || null,
+        live_vibe: row.live_vibe || null,
+        is_verified: Boolean(row.is_verified),
+        is_unlocked: Boolean(row.is_unlocked),
+        // Kilidi açılmamışsa yalnızca ilk harf + blurlu küçük önizleme
+        display_name: row.is_unlocked ? row.name : `${String(row.name || "?").slice(0, 1)}***`,
+        avatar_url: optimizeServerImageUrl(row.first_photo || row.avatar_url, "card"),
+      })),
+    });
+  } catch (e) {
+    console.error("[blind-vibe GET] hata:", e);
+    res.status(500).json({ error: "Kör Vibe yüklenemedi" });
+  }
+});
+
+app.post("/api/blind-vibe/answer", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const { prompt_key, answer_text } = req.body as { prompt_key?: string; answer_text?: string };
+    const cleanKey = typeof prompt_key === "string" ? prompt_key.trim() : "";
+    const cleanAnswer = typeof answer_text === "string" ? answer_text.trim() : "";
+    if (!cleanKey || !BLIND_PROMPTS.some((p) => p.key === cleanKey)) {
+      return res.status(400).json({ error: "Geçersiz soru." });
+    }
+    if (cleanAnswer.length < 5 || cleanAnswer.length > 260) {
+      return res.status(400).json({ error: "Cevabın 5 ile 260 karakter arasında olmalıdır." });
+    }
+    await pool.query(
+      `INSERT INTO blind_vibe_answers (user_id, prompt_key, answer_text, updated_at)
+       VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (user_id, prompt_key) DO UPDATE SET answer_text = EXCLUDED.answer_text, updated_at = NOW()`,
+      [uid, cleanKey, cleanAnswer]
+    );
+    res.json({ ok: true });
+  } catch (e) {
+    console.error("[blind-vibe/answer POST] hata:", e);
+    res.status(500).json({ error: "Cevap kaydedilemedi" });
+  }
+});
+
+app.post("/api/blind-vibe/unlock", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const { target_user_id, quoted_answer } = req.body as {
+      target_user_id?: string;
+      quoted_answer?: string;
+    };
+    if (!target_user_id || target_user_id === uid) {
+      return res.status(400).json({ error: "Geçersiz kullanıcı." });
+    }
+    const [a, b] = sortPair(uid, target_user_id);
+    let threadId: string | null = null;
+    const th = await pool.query(
+      `INSERT INTO chat_threads (user_a, user_b) VALUES ($1, $2) ON CONFLICT (user_a, user_b) DO NOTHING RETURNING id`,
+      [a, b]
+    );
+    if (th.rows[0]) threadId = String(th.rows[0].id);
+    else {
+      const ex = await pool.query(`SELECT id FROM chat_threads WHERE user_a = $1 AND user_b = $2`, [a, b]);
+      threadId = ex.rows[0] ? String(ex.rows[0].id) : null;
+    }
+
+    if (threadId && quoted_answer?.trim()) {
+      await pool.query(
+        `INSERT INTO messages (thread_id, sender_id, body, delivered_at) VALUES ($1, $2, $3, NOW())`,
+        [threadId, uid, `🎭 Kör Vibe cevabını çok beğendim: "${quoted_answer.trim().slice(0, 120)}" ✨`]
+      );
+    }
+
+    await pool.query(
+      `INSERT INTO notifications (user_id, actor_id, action) VALUES ($1, $2, $3)`,
+      [target_user_id, uid, "Kör Vibe cevabını beğendi ve sohbet açtı! 🎭"]
+    );
+
+    res.json({ ok: true, thread_id: threadId });
+  } catch (e) {
+    console.error("[blind-vibe/unlock POST] hata:", e);
+    res.status(500).json({ error: "Sohbet açılamadı" });
+  }
+});
+
+// 5) ŞU AN MÜSAİTİM (2 Saatlik Spontane Buluşma Modu)
+app.post("/api/free-now", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const { active, activity } = req.body as { active?: boolean; activity?: string };
+    if (active === false) {
+      await pool.query(
+        `UPDATE users SET free_now_until = NULL, free_now_activity = NULL, updated_at = NOW() WHERE id = $1`,
+        [uid]
+      );
+      return res.json({ ok: true, free_now_until: null, free_now_activity: null });
+    }
+    const cleanAct =
+      typeof activity === "string" && activity.trim()
+        ? activity.trim().slice(0, 60)
+        : "☕ Kahve & Sohbet";
+    const until = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    await pool.query(
+      `UPDATE users SET free_now_until = $1, free_now_activity = $2, last_active_at = NOW(), updated_at = NOW() WHERE id = $3`,
+      [until, cleanAct, uid]
+    );
+    res.json({ ok: true, free_now_until: until.toISOString(), free_now_activity: cleanAct });
+  } catch (e) {
+    console.error("[free-now POST] hata:", e);
+    res.status(500).json({ error: "Durum güncellenemedi" });
+  }
+});
+
+app.get("/api/free-now", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const prefs = await buildPreferenceFilters(uid);
+    const params: unknown[] = [uid];
+    const { whereSql, distanceSelectSql } = appendPreferenceClauses(prefs, params, {
+      applyDistance: false,
+    });
+    const r = await pool.query(
+      `SELECT u.id, u.name, u.city, u.birth_date, u.is_verified, u.avatar_url,
+              u.free_now_until, u.free_now_activity, ${distanceSelectSql},
+              ph.url AS first_photo
+       FROM users u
+       LEFT JOIN LATERAL (
+         SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1
+       ) ph ON TRUE
+       WHERE u.id != $1
+         AND u.is_banned = FALSE
+         AND u.role != 'admin'
+         AND u.free_now_until > NOW()
+         AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = $1)
+         AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = $1)
+         ${whereSql}
+       ORDER BY u.free_now_until DESC
+       LIMIT 30`,
+      params
+    );
+    res.json(
+      r.rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        age: ageFromBirth(row.birth_date),
+        city: row.city,
+        distance_km: row.distance_km != null ? Number(Number(row.distance_km).toFixed(1)) : null,
+        is_verified: Boolean(row.is_verified),
+        avatar_url: optimizeServerImageUrl(row.first_photo || row.avatar_url, "card"),
+        free_now_until: row.free_now_until,
+        free_now_activity: row.free_now_activity || "☕ Kahve & Sohbet",
+      }))
+    );
+  } catch (e) {
+    console.error("[free-now GET] hata:", e);
+    res.status(500).json({ error: "Müsait kullanıcılar yüklenemedi" });
+  }
+});
+
+// PULSE HUB ÖZETİ (Tek sorguda tüm özel özellik sayaçları)
+app.get("/api/pulse/summary", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    const [crossRes, musicRes, scratchRes, freeRes, blindRes] = await Promise.all([
+      pool.query(
+        `SELECT COUNT(*)::int AS people, COALESCE(SUM(crossing_count), 0)::int AS moments
+         FROM path_crossings WHERE user_a = $1 OR user_b = $1`,
+        [uid]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS c FROM user_profiles p JOIN users u ON u.id = p.user_id
+         WHERE u.id != $1 AND u.is_banned = FALSE AND u.role != 'admin'
+           AND (p.favorite_song IS NOT NULL OR p.spotify_username IS NOT NULL)`,
+        [uid]
+      ),
+      pool.query(
+        `SELECT revealed, matched_action FROM daily_scratches WHERE user_id = $1 AND scratch_date = CURRENT_DATE LIMIT 1`,
+        [uid]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS c FROM users WHERE id != $1 AND is_banned = FALSE AND role != 'admin' AND free_now_until > NOW()`,
+        [uid]
+      ),
+      pool.query(
+        `SELECT COUNT(DISTINCT user_id)::int AS c FROM blind_vibe_answers WHERE user_id != $1`,
+        [uid]
+      ),
+    ]);
+
+    const sc = scratchRes.rows[0];
+    res.json({
+      crossingsPeople: crossRes.rows[0]?.people || 0,
+      crossingsMoments: crossRes.rows[0]?.moments || 0,
+      musicMatchesCount: musicRes.rows[0]?.c || 0,
+      scratchReady: !sc || !sc.revealed,
+      scratchAction: sc?.matched_action || null,
+      freeNowCount: freeRes.rows[0]?.c || 0,
+      blindUsersCount: blindRes.rows[0]?.c || 0,
+    });
+  } catch (e) {
+    console.error("[pulse/summary] hata:", e);
+    res.status(500).json({ error: "Özet alınamadı" });
+  }
 });
 
 app.post("/api/reports", requireLogin, async (req, res) => {
   try {
-    const { target_user_id, reason } = req.body as { target_user_id?: string; reason?: string };
+    const { target_user_id, reason, vibe_post_id } = req.body as {
+      target_user_id?: string;
+      reason?: string;
+      vibe_post_id?: string | null;
+    };
     if (!target_user_id || !reason) return res.status(400).json({ error: "Eksik parametre" });
     await pool.query(
-      `INSERT INTO reports (reporter_id, target_user_id, reason) VALUES ($1, $2, $3)`,
-      [req.user!.id, target_user_id, reason]
+      `INSERT INTO reports (reporter_id, target_user_id, vibe_post_id, reason, status) VALUES ($1, $2, $3, $4, 'pending')`,
+      [req.user!.id, target_user_id, vibe_post_id ?? null, reason]
     );
     res.json({ ok: true });
   } catch (e) {
@@ -1250,6 +3327,38 @@ app.post("/api/blocks", requireLogin, async (req, res) => {
   } catch (e) {
     console.error("Block error:", e);
     res.status(500).json({ error: "Engelleme kaydedilemedi" });
+  }
+});
+
+/** Kullanıcı hesabını ve tüm fotoğraflarını kalıcı silme (App Store / KVKK uyumu) */
+app.delete("/api/users/me", requireLogin, async (req, res) => {
+  try {
+    const uid = req.user!.id;
+    if (req.user!.role === "admin") {
+      return res.status(400).json({ error: "Yönetici hesabı bu ekrandan silinemez." });
+    }
+    const photos = await pool.query(`SELECT url, public_id FROM user_photos WHERE user_id = $1`, [uid]);
+    for (const p of photos.rows) {
+      try {
+        if (p.public_id?.startsWith("local/")) {
+          const filename = p.public_id.slice("local/".length);
+          await fs.unlink(path.join(process.cwd(), "uploads", filename)).catch(() => undefined);
+        } else if (p.public_id && isCloudinaryReady()) {
+          await cloudinary.uploader.destroy(p.public_id).catch(() => undefined);
+        }
+      } catch {
+        /* ignore cleanup errors */
+      }
+    }
+    await pool.query(`DELETE FROM users WHERE id = $1`, [uid]);
+    if (typeof req.logout === "function") {
+      req.logout(() => undefined);
+    }
+    res.clearCookie("dambul.sid", { path: "/" });
+    res.json({ ok: true });
+  } catch (e) {
+    console.error("[users/me DELETE] hata:", e);
+    res.status(500).json({ error: "Hesap silinemedi. Lütfen tekrar deneyin." });
   }
 });
 
@@ -1284,6 +3393,9 @@ app.post("/api/users/me/photos", requireLogin, async (req, res) => {
       "INSERT INTO user_photos (user_id, url, public_id, order_index) VALUES ($1, $2, $3, $4) RETURNING *",
       [uid, url, public_id ?? null, order_index]
     );
+    if (order_index === 0) {
+      await pool.query("UPDATE users SET avatar_url = $1, updated_at = NOW() WHERE id = $2", [url, uid]);
+    }
     res.json(ins.rows[0]);
   } catch (e) {
     console.error(e);
@@ -1336,7 +3448,24 @@ app.delete("/api/users/me/photos/:photoId", requireLogin, async (req, res) => {
       console.warn("Fotoğraf depolama silme başarısız", err);
     }
 
-    res.json({ ok: true });
+    // Kalan fotoğrafları 0..N-1 şeklinde hizala ve ilk sıradakini ana fotoğraf yap
+    const remaining = await pool.query(
+      "SELECT id, url FROM user_photos WHERE user_id = $1 ORDER BY order_index ASC, created_at ASC",
+      [uid]
+    );
+    for (let idx = 0; idx < remaining.rows.length; idx++) {
+      await pool.query("UPDATE user_photos SET order_index = $1 WHERE id = $2", [
+        idx,
+        remaining.rows[idx].id,
+      ]);
+    }
+    const nextAvatar = remaining.rows[0]?.url ?? null;
+    await pool.query("UPDATE users SET avatar_url = $1, updated_at = NOW() WHERE id = $2", [
+      nextAvatar,
+      uid,
+    ]);
+
+    res.json({ ok: true, avatar_url: nextAvatar });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: "Fotoğraf silinemedi" });
@@ -1346,6 +3475,9 @@ app.delete("/api/users/me/photos/:photoId", requireLogin, async (req, res) => {
 app.patch("/api/users/me/photos/reorder", requireLogin, async (req, res) => {
   try {
     const { photos } = req.body as { photos: { id: string; order_index: number }[] };
+    if (!Array.isArray(photos) || photos.length === 0) {
+      return res.status(400).json({ error: "Geçersiz fotoğraf sıralaması" });
+    }
     const uid = req.user!.id;
 
     for (const p of photos) {
@@ -1354,7 +3486,20 @@ app.patch("/api/users/me/photos/reorder", requireLogin, async (req, res) => {
         [p.order_index, p.id, uid]
       );
     }
-    res.json({ ok: true });
+
+    const ordered = await pool.query(
+      "SELECT * FROM user_photos WHERE user_id = $1 ORDER BY order_index ASC, created_at ASC",
+      [uid]
+    );
+    const mainPhotoUrl = ordered.rows[0]?.url ?? null;
+    if (mainPhotoUrl) {
+      await pool.query("UPDATE users SET avatar_url = $1, updated_at = NOW() WHERE id = $2", [
+        mainPhotoUrl,
+        uid,
+      ]);
+    }
+
+    res.json({ ok: true, avatar_url: mainPhotoUrl, photos: ordered.rows });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: "Sıralama güncellenemedi" });
@@ -1391,6 +3536,23 @@ app.get("/{*path}", (req, res, next) => {
   });
 });
 
+// Global Express 5 hata yakalayıcısı — hiçbir rota ham "Internal Server Error" metnine düşmez
+app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+  console.error("[server] Yakalanan Express hatası:", req.method, req.originalUrl, err?.message || err);
+  if (res.headersSent) return;
+  if (req.path.startsWith("/api/auth/google")) {
+    const fallbackOrigin = getFrontendOrigin(req);
+    return res.redirect(
+      302,
+      `${fallbackOrigin}/login?error=${encodeURIComponent("Google girişi sırasında sunucu hatası oluştu.")}`
+    );
+  }
+  const status = typeof err?.status === "number" ? err.status : 500;
+  res.status(status).json({
+    error: status >= 500 ? "Sunucu hatası oluştu. Lütfen tekrar deneyin." : err?.message || "İstek başarısız",
+  });
+});
+
 async function start() {
   try {
     await initSchema();
@@ -1400,6 +3562,7 @@ async function start() {
 
   const server = app.listen(API_PORT, "0.0.0.0", () => {
     console.log(`API http://localhost:${API_PORT} (0.0.0.0:${API_PORT})`);
+    console.log(`Admin Paneli: ${FRONTEND_ORIGIN}/admin (Süper Admin: ${SUPER_ADMIN_EMAIL})`);
     if (!isCloudinaryReady()) {
       console.warn(
         "[upload] Cloudinary env yok; fotoğraflar yerel /uploads klasörüne yazılacak."

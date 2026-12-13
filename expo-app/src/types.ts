@@ -24,10 +24,14 @@ export type SessionUser = {
   pref_height_max: number;
   vibration_enabled: boolean;
   notifications_enabled: boolean;
+  read_receipts_enabled?: boolean;
   birth_date: string | null;
   extra_photos: unknown;
   abstract_qa: unknown;
   email?: string | null;
+  role?: "user" | "admin" | string;
+  is_verified?: boolean;
+  is_banned?: boolean;
   completionPercent?: number;
   missingPhotosCount?: number;
   preferred_gender?: string | null;
@@ -45,6 +49,28 @@ export type SessionUser = {
   lifestyle_tags?: string[] | null;
   favorite_activities?: string[] | null;
   sports?: string[] | null;
+  spotify_username?: string | null;
+  favorite_song?: string | null;
+  favorite_artist?: string | null;
+  music_genres?: string[] | null;
+  free_now_until?: string | null;
+  free_now_activity?: string | null;
+};
+
+export type PublicAppConfig = {
+  default_map_zoom: number;
+  max_discovery_distance_km: number;
+  vibe_ttl_hours: number;
+  maintenance_mode: boolean;
+  allow_new_signups: boolean;
+};
+
+export const DEFAULT_PUBLIC_CONFIG: PublicAppConfig = {
+  default_map_zoom: 11,
+  max_discovery_distance_km: 50,
+  vibe_ttl_hours: 24,
+  maintenance_mode: false,
+  allow_new_signups: true,
 };
 
 export function profileComplete(u: SessionUser): boolean {

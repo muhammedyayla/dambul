@@ -1,0 +1,11 @@
+{
+  "name": "dambul-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx index.ts",
+    "start": "tsx index.ts",
+    "seed": "tsx seed.ts"
+  }
+}

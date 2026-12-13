@@ -1,26 +1,46 @@
 {
   "expo": {
-    "name": "expo-app",
+    "name": "Dambull",
     "slug": "dambul",
     "scheme": "dambul",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
+    "backgroundColor": "#09090b",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#09090b"
+    },
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "app.dambull.mobile",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Yakınındaki profilleri, mesafe filtresini ve haritadaki canlı emojileri gösterebilmek için yaklaşık konum izni gereklidir.",
+        "NSPhotoLibraryUsageDescription": "Profil fotoğraflarını yüklemek ve düzenlemek için galeri erişimi gereklidir.",
+        "NSCameraUsageDescription": "Profil fotoğrafı çekmek için kamera erişimi gereklidir."
+      }
     },
     "android": {
+      "package": "app.dambull.mobile",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#09090b",
+        "foregroundImage": "./assets/android-icon-foreground.png"
       },
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "VIBRATE"
+      ],
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "name": "Dambull",
+      "shortName": "Dambull",
+      "backgroundColor": "#09090b",
+      "themeColor": "#09090b"
     },
     "plugins": [
       "expo-router",
@@ -30,7 +50,15 @@
           "photosPermission": "Profil fotoğrafı eklemek için galeri erişimi gerekir.",
           "cameraPermission": "Profil fotoğrafı çekmek için kamera erişimi gerekir."
         }
-      ]
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Yakınındaki insanları ve haritadaki canlı emojileri görebilmen için konum izni gerekir."
+        }
+      ],
+      "expo-status-bar",
+      "expo-web-browser"
     ]
   }
 }

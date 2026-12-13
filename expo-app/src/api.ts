@@ -9,6 +9,12 @@ function getDefaultApiBase(): string {
   }
 
   if (Platform.OS === "web") {
+    if (typeof window !== "undefined") {
+      const host = window.location.hostname;
+      if (host === "localhost" || host === "127.0.0.1") {
+        return `http://${host}:3001`;
+      }
+    }
     return __DEV__ ? "http://localhost:3001" : "";
   }
 
@@ -27,10 +33,39 @@ export function setApiBase(url: string) {
   API_BASE = url;
 }
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+async function parseErrorResponse(res: Response): Promise<ApiError> {
+  const raw = await res.text().catch(() => "");
+  let message = "";
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: string; message?: string };
+      message = parsed.error || parsed.message || raw;
+    } catch {
+      message = raw;
+    }
+  }
+  if (!message) {
+    if (res.status === 401) message = "Oturumunuz sona erdi. Lütfen tekrar giriş yapın.";
+    else if (res.status === 403) message = "Bu işlem için yetkiniz bulunmuyor.";
+    else if (res.status === 404) message = "İstenen kayıt bulunamadı.";
+    else message = `Sunucu hatası (${res.status})`;
+  }
+  return new ApiError(message, res.status);
+}
+
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
 
-  // Attach JWT token for mobile auth
+  // Attach JWT token for both mobile & web auth
   const token = await getToken();
   if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`);
@@ -46,9 +81,9 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   });
 }
 
-export async function apiGet<T>(path: string): Promise<T> {
-  const res = await apiFetch(path);
-  if (!res.ok) throw new Error(await res.text());
+export async function apiGet<T>(path: string, init?: { signal?: AbortSignal }): Promise<T> {
+  const res = await apiFetch(path, init?.signal ? { signal: init.signal } : undefined);
+  if (!res.ok) throw await parseErrorResponse(res);
   return res.json() as Promise<T>;
 }
 
@@ -57,18 +92,18 @@ export async function apiPost<T>(path: string, body?: unknown): Promise<T> {
     method: "POST",
     body: body instanceof FormData ? body : body != null ? JSON.stringify(body) : undefined,
   });
-  if (!res.ok) throw new Error(await res.text());
+  if (!res.ok) throw await parseErrorResponse(res);
   return res.json() as Promise<T>;
 }
 
 export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
   const res = await apiFetch(path, { method: "PATCH", body: JSON.stringify(body) });
-  if (!res.ok) throw new Error(await res.text());
+  if (!res.ok) throw await parseErrorResponse(res);
   return res.json() as Promise<T>;
 }
 
 export async function apiDelete<T>(path: string): Promise<T> {
   const res = await apiFetch(path, { method: "DELETE" });
-  if (!res.ok) throw new Error(await res.text());
+  if (!res.ok) throw await parseErrorResponse(res);
   return res.json() as Promise<T>;
 }

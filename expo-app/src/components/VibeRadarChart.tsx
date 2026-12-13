@@ -9,6 +9,7 @@ import Svg, {
   RadialGradient,
   Stop,
 } from "react-native-svg";
+import { useI18n } from "../i18n";
 
 export type VibeRadarProps = {
   humor?: number;
@@ -21,7 +22,7 @@ export type VibeRadarProps = {
   glow?: boolean;
 };
 
-export function VibeRadarChart({
+export const VibeRadarChart = React.memo(function VibeRadarChart({
   humor = 50,
   energy = 50,
   lifestyle = 50,
@@ -31,19 +32,18 @@ export function VibeRadarChart({
   size = 260,
   glow = true,
 }: VibeRadarProps) {
+  const { t } = useI18n();
   const cx = size / 2;
   const cy = size / 2;
-  const r = size * 0.33; // Maximum radius for the outer hexagon
+  const r = size * 0.33;
 
-  // 6 dimensions - 6 vertices forming a perfect Hexagon (Altıgen)
-  // Step is 60 degrees
   const dimensions = [
-    { label: "Mizah", value: humor, angle: -90 },
-    { label: "Enerji", value: energy, angle: -30 },
-    { label: "Yaşam Tarzı", value: lifestyle, angle: 30 },
-    { label: "Hafta Sonu", value: weekend, angle: 90 },
-    { label: "Sevgi Dili", value: loveLanguage, angle: 150 },
-    { label: "İlk Adım", value: firstStep, angle: 210 },
+    { label: t("radar.humor"), value: humor, angle: -90 },
+    { label: t("radar.energy"), value: energy, angle: -30 },
+    { label: t("radar.lifestyle"), value: lifestyle, angle: 30 },
+    { label: t("radar.weekend"), value: weekend, angle: 90 },
+    { label: t("radar.loveLanguage"), value: loveLanguage, angle: 150 },
+    { label: t("radar.firstStep"), value: firstStep, angle: 210 },
   ];
 
   const toRad = (deg: number) => (deg * Math.PI) / 180;
@@ -229,7 +229,7 @@ export function VibeRadarChart({
       </Svg>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   baseContainer: {

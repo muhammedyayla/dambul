@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   View,
   Text,
@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
+  Linking,
 } from "react-native";
 import {
   MapPin,
@@ -20,14 +21,25 @@ import {
   PawPrint,
   Smile,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Globe,
   Ban,
   Flag,
   Check,
   X,
   Heart,
+  BadgeCheck,
+  Music,
+  Zap,
+  ExternalLink,
 } from "lucide-react-native";
 import { apiPost } from "../api";
+import { useUser } from "../context/UserContext";
+import { useI18n } from "../i18n";
+import { translateProfileOption } from "../i18n/profileOptionTranslations";
+import { optimizeImageUrl } from "../lib/imageUrl";
+import { computeVibeCompatibility } from "../lib/vibeCompatibility";
 import { VibeRadarChart } from "./VibeRadarChart";
 
 export type ProfileDetailUser = {
@@ -37,6 +49,8 @@ export type ProfileDetailUser = {
   city: string | null;
   age: number | null;
   bio: string | null;
+  height?: number | null;
+  distance_km?: number | null;
   photos?: string[] | null;
   first_photo?: string | null;
   languages?: string[] | null;
@@ -60,16 +74,22 @@ export type ProfileDetailUser = {
   personality_love_language?: number;
   personality_weekend?: number;
   existing_vote?: "like" | "pass" | null;
+  is_verified?: boolean;
+  last_active_at?: string | null;
+  active_responder?: boolean;
+  crossing?: {
+    crossing_count: number;
+    last_location_name: string | null;
+    spots?: Array<{ location_name: string; crossed_at: string; lat?: number; lng?: number }>;
+    last_crossed_at?: string | null;
+  } | null;
+  spotify_username?: string | null;
+  favorite_song?: string | null;
+  favorite_artist?: string | null;
+  music_genres?: string[] | null;
+  free_now_until?: string | null;
+  free_now_activity?: string | null;
 };
-
-const REPORT_REASONS = [
-  "Uygunsuz profil fotoğrafı",
-  "Sahte profil / Taklit hesap",
-  "Uygunsuz takma ad veya biyografi",
-  "Taciz veya rahatsız edici davranış",
-  "Spam veya dolandırıcılık",
-  "Diğer",
-];
 
 export type ProfileDetailViewProps = {
   user: ProfileDetailUser;
@@ -80,7 +100,7 @@ export type ProfileDetailViewProps = {
   contentPaddingBottom?: number;
 };
 
-export function ProfileDetailView({
+export const ProfileDetailView = React.memo(function ProfileDetailView({
   user,
   onBlockSuccess,
   onReportSuccess,
@@ -88,35 +108,106 @@ export function ProfileDetailView({
   onReVote,
   contentPaddingBottom = 110,
 }: ProfileDetailViewProps) {
+  const { user: currentUser, showToast } = useUser();
+  const { t, lang } = useI18n();
+  const compatibility = useMemo(
+    () => computeVibeCompatibility(currentUser, user),
+    [currentUser, user]
+  );
+  const isRecentlyActive = useMemo(() => {
+    if (!user.last_active_at) return false;
+    const diffMs = Date.now() - new Date(user.last_active_at).getTime();
+    return diffMs >= 0 && diffMs < 24 * 60 * 60 * 1000;
+  }, [user.last_active_at]);
+
+  const isFreeNow = useMemo(() => {
+    if (!user.free_now_until) return false;
+    return new Date(user.free_now_until).getTime() > Date.now();
+  }, [user.free_now_until]);
+
+  const reportReasons = useMemo(
+    () => [
+      t("profile.reportReason1"),
+      t("profile.reportReason2"),
+      t("profile.reportReason3"),
+      t("profile.reportReason4"),
+      t("profile.reportReason5"),
+      t("profile.reportReason6"),
+    ],
+    [t]
+  );
+
+  const [photoIndex, setPhotoIndex] = useState(0);
   const [reportModalOpen, setReportModalOpen] = useState(false);
-  const [selectedReason, setSelectedReason] = useState(REPORT_REASONS[0]);
+  const [selectedReason, setSelectedReason] = useState(reportReasons[0]);
   const [submittingReport, setSubmittingReport] = useState(false);
 
-  // Block user handler
-  const handleBlockUser = () => {
-    Alert.alert(
-      "Kullanıcıyı Engelle",
-      `${user.name} engellensin mi? Birbirinizi artık hiçbir ekranda göremeyeceksiniz.`,
-      [
-        { text: "Vazgeç", style: "cancel" },
-        {
-          text: "Evet, Engelle",
-          style: "destructive",
-          onPress: async () => {
-            try {
-              await apiPost("/api/blocks", { blocked_user_id: user.id });
-              Alert.alert("Bilgi", `${user.name} engellendi.`);
-              onBlockSuccess?.();
-            } catch {
-              Alert.alert("Hata", "Engelleme işlemi gerçekleştirilemedi.");
-            }
-          },
-        },
-      ]
-    );
+  // Kullanıcı değiştiğinde fotoğraf indeksini sıfırla
+  useEffect(() => {
+    setPhotoIndex(0);
+  }, [user.id]);
+
+  useEffect(() => {
+    setSelectedReason(reportReasons[0]);
+  }, [reportReasons]);
+
+  const userPhotos = useMemo(() => {
+    const raw =
+      user.photos && user.photos.length > 0
+        ? user.photos
+        : user.first_photo
+          ? [user.first_photo]
+          : user.avatar_url
+            ? [user.avatar_url]
+            : ["https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=600"];
+    return raw.map((url) => optimizeImageUrl(url, "detail") || url);
+  }, [user.photos, user.first_photo, user.avatar_url]);
+
+  const activePhoto = userPhotos[Math.min(photoIndex, userPhotos.length - 1)] || userPhotos[0];
+
+  // Sıradaki galeri fotoğrafını arka planda ön-yükle (dokununca sıfır bekleme)
+  useEffect(() => {
+    if (userPhotos.length <= 1) return;
+    const nextIdx = (photoIndex + 1) % userPhotos.length;
+    const nextUri = userPhotos[nextIdx];
+    if (nextUri) {
+      Image.prefetch(nextUri).catch(() => undefined);
+    }
+  }, [photoIndex, userPhotos]);
+
+  const handleNextPhoto = () => {
+    if (userPhotos.length <= 1) return;
+    setPhotoIndex((prev) => (prev + 1) % userPhotos.length);
   };
 
-  // Submit report handler
+  const handlePrevPhoto = () => {
+    if (userPhotos.length <= 1) return;
+    setPhotoIndex((prev) => (prev - 1 + userPhotos.length) % userPhotos.length);
+  };
+
+  const performBlock = async () => {
+    try {
+      await apiPost("/api/blocks", { blocked_user_id: user.id });
+      showToast(`${user.name} · ${t("common.done")}`, "info");
+      onBlockSuccess?.();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Error", "error");
+    }
+  };
+
+  const handleBlockUser = () => {
+    if (typeof window !== "undefined" && typeof window.confirm === "function") {
+      if (window.confirm(`${t("profile.block")}: ${user.name}?`)) {
+        void performBlock();
+      }
+      return;
+    }
+    Alert.alert(t("profile.block"), `${user.name}?`, [
+      { text: t("common.cancel"), style: "cancel" },
+      { text: t("profile.block"), style: "destructive", onPress: () => void performBlock() },
+    ]);
+  };
+
   const handleSubmitReport = async () => {
     setSubmittingReport(true);
     try {
@@ -125,30 +216,14 @@ export function ProfileDetailView({
         reason: selectedReason,
       });
       setReportModalOpen(false);
-      Alert.alert(
-        "Bildiri Alındı",
-        "Geri bildiriminiz için teşekkürler. Profil moderasyon ekibimizce incelenecektir."
-      );
+      showToast(t("common.done"), "success");
       onReportSuccess?.();
-    } catch {
-      Alert.alert("Hata", "Bildiri gönderilemedi.");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Error", "error");
     } finally {
       setSubmittingReport(false);
     }
   };
-
-  const userPhotos =
-    user.photos && user.photos.length > 0
-      ? user.photos
-      : user.first_photo
-      ? [user.first_photo]
-      : user.avatar_url
-      ? [user.avatar_url]
-      : ["https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800"];
-
-  const photo1 = userPhotos[0];
-  const photo2 = userPhotos[1] || null;
-  const photo3 = userPhotos[2] || null;
 
   return (
     <>
@@ -157,31 +232,24 @@ export function ProfileDetailView({
         contentContainerStyle={{ padding: 12, paddingBottom: contentPaddingBottom, gap: 14 }}
         bounces={false}
       >
-        {/* FİKRİN Mİ DEĞİŞTİ? UYARISI & YENİDEN OYLAMA ALANI (Eğer oy verilmişse) */}
+        {/* FİKRİN Mİ DEĞİŞTİ? */}
         {existingVote && onReVote && (
           <View className="p-4 rounded-2xl border border-violet-500/50 bg-violet-950/30">
-            <View className="flex-row items-center gap-2 mb-1.5">
-              <Sparkles size={16} color="#c4b5fd" />
-              <Text className="text-sm font-black text-white">Fikrin mi değişti?</Text>
+            <View className="flex-row items-center gap-2 mb-2">
+              <Sparkles size={15} color="#c4b5fd" />
+              <Text className="text-sm font-black text-white">{t("profile.changedMind")}</Text>
             </View>
-            <Text className="text-xs text-zinc-300 leading-relaxed mb-3">
-              Bu kullanıcıyı daha önce{" "}
-              <Text className="font-bold text-violet-300">
-                {existingVote === "like" ? "beğendin" : "pas geçtin"}
-              </Text>
-              . Fikrini değiştirmek için yeniden oy verebilirsin:
-            </Text>
-            <View className="flex-row items-center justify-center gap-5">
+            <View className="flex-row items-center justify-center gap-3">
               <Pressable
                 onPress={() => onReVote("pass")}
                 className={`flex-1 h-11 flex-row items-center justify-center rounded-xl border ${
                   existingVote === "pass"
                     ? "border-rose-500 bg-rose-950/60"
-                    : "border-zinc-800 bg-zinc-900 active:bg-rose-950/30"
+                    : "border-zinc-800 bg-zinc-900"
                 }`}
               >
                 <X size={16} color="#f43f5e" strokeWidth={2.5} />
-                <Text className="text-xs font-bold text-white ml-2">Pas Geç</Text>
+                <Text className="text-xs font-bold text-white ml-2">{t("profile.pass")}</Text>
               </Pressable>
 
               <Pressable
@@ -189,7 +257,7 @@ export function ProfileDetailView({
                 className={`flex-1 h-11 flex-row items-center justify-center rounded-xl border ${
                   existingVote === "like"
                     ? "border-[#FF007F] bg-[#FF007F]/20"
-                    : "border-zinc-800 bg-zinc-900 active:bg-pink-950/30"
+                    : "border-zinc-800 bg-zinc-900"
                 }`}
               >
                 <Heart
@@ -197,106 +265,310 @@ export function ProfileDetailView({
                   color="#FF007F"
                   fill={existingVote === "like" ? "#FF007F" : "none"}
                 />
-                <Text className="text-xs font-bold text-white ml-2">Beğen</Text>
+                <Text className="text-xs font-bold text-white ml-2">{t("profile.like")}</Text>
               </Pressable>
             </View>
           </View>
         )}
 
-        {/* 1. KULLANICININ 1. FOTOĞRAFI (Büyük / Tam Ekran) */}
-        <View className="relative w-full h-[490px] overflow-hidden rounded-2xl bg-zinc-900 border border-zinc-800/60">
+        {/* 1. KAYDIRILABİLİR / TIKLANABİLİR FOTOĞRAF GALERİSİ (TEK FOTOĞRAF RENDER -> 3x HIZ) */}
+        <View className="relative w-full h-[460px] overflow-hidden rounded-2xl bg-zinc-900 border border-zinc-800/60">
           <Image
-            source={{ uri: photo1 }}
-            className="h-full w-full object-cover"
+            source={{ uri: activePhoto }}
+            className="h-full w-full"
             resizeMode="cover"
+            fadeDuration={0}
           />
 
-          {/* Dark Gradient Bottom Overlay */}
-          <View className="absolute inset-x-0 bottom-0 h-44 bg-zinc-950/85 justify-end p-5">
-            <View className="flex-row items-baseline gap-2">
+          {/* Üst Hikaye İlerleme Çubukları */}
+          {userPhotos.length > 1 ? (
+            <View className="absolute top-3 left-3 right-3 flex-row gap-1.5 z-20">
+              {userPhotos.map((_, idx) => (
+                <Pressable
+                  key={idx}
+                  onPress={() => setPhotoIndex(idx)}
+                  className="flex-1 h-1.5 rounded-full"
+                  style={{
+                    backgroundColor:
+                      idx === photoIndex ? "#ffffff" : "rgba(255,255,255,0.32)",
+                  }}
+                />
+              ))}
+            </View>
+          ) : null}
+
+          {/* Sol / Sağ Dokunma Alanları (Fotoğraf değiştirme) */}
+          {userPhotos.length > 1 ? (
+            <View className="absolute inset-0 flex-row z-10" pointerEvents="box-none">
+              <Pressable onPress={handlePrevPhoto} className="flex-1 justify-center pl-2">
+                <View className="h-9 w-9 rounded-full bg-black/45 items-center justify-center">
+                  <ChevronLeft size={18} color="#ffffff" />
+                </View>
+              </Pressable>
+              <Pressable onPress={handleNextPhoto} className="flex-1 justify-center items-end pr-2">
+                <View className="h-9 w-9 rounded-full bg-black/45 items-center justify-center">
+                  <ChevronRight size={18} color="#ffffff" />
+                </View>
+              </Pressable>
+            </View>
+          ) : null}
+
+          {/* Alt Bilgi Katmanı */}
+          <View
+            pointerEvents="none"
+            className="absolute inset-x-0 bottom-0 p-4 pt-12 justify-end z-20"
+            style={{ backgroundColor: "rgba(9, 9, 11, 0.82)" }}
+          >
+            <View className="flex-row items-center gap-2 flex-wrap">
               <Text className="text-3xl font-black text-white tracking-tight">
                 {user.name}
               </Text>
               {user.age != null && (
-                <Text className="text-2xl font-bold text-zinc-300">
-                  {user.age}
-                </Text>
+                <Text className="text-2xl font-bold text-zinc-300">{user.age}</Text>
               )}
+              {user.is_verified ? <BadgeCheck size={22} color="#38bdf8" /> : null}
             </View>
 
-            <View className="flex-row items-center gap-1.5 mt-1.5">
-              <MapPin size={16} color="#FF007F" />
-              <Text className="text-sm font-semibold text-zinc-200">
-                {user.city || "İstanbul, Kadıköy"}
-              </Text>
-            </View>
-
-            {user.live_vibe ? (
-              <View className="mt-3 self-start flex-row items-center gap-1.5 rounded-full border border-pink-400/50 bg-pink-950/70 px-3 py-1.5">
-                <Sparkles size={13} color="#f9a8d4" />
-                <Text className="text-[10px] font-black tracking-wider text-pink-300">
-                  LIVE VIBE
+            <View className="flex-row items-center gap-2 mt-1 flex-wrap">
+              <View className="flex-row items-center gap-1">
+                <MapPin size={15} color="#FF007F" />
+                <Text className="text-sm font-semibold text-zinc-200">
+                  {user.city || "İstanbul"}
                 </Text>
-                <Text className="text-xs font-bold text-white">{user.live_vibe}</Text>
               </View>
-            ) : null}
+              {user.distance_km != null ? (
+                <Text className="text-xs font-bold text-violet-300">
+                  · {t("profile.distanceKm", { km: user.distance_km })}
+                </Text>
+              ) : null}
+              {user.height != null ? (
+                <Text className="text-xs font-semibold text-zinc-400">· {user.height} cm</Text>
+              ) : null}
+            </View>
+
+            <View className="mt-2.5 flex-row flex-wrap items-center gap-1.5">
+              {/* Vibe Uyum Skoru (Gerçek 6 eksenli radar + ortak ilgi alanları hesabı) */}
+              <View className="flex-row items-center gap-1 rounded-full border border-violet-400/55 bg-violet-950/80 px-2.5 py-1">
+                <Sparkles size={11} color="#c4b5fd" />
+                <Text className="text-[11px] font-black text-violet-200">
+                  %{compatibility.score} {lang === "tr" ? "Vibe Uyumu" : "Vibe Match"}
+                </Text>
+              </View>
+
+              {isRecentlyActive ? (
+                <View className="flex-row items-center gap-1 rounded-full border border-emerald-400/45 bg-emerald-950/75 px-2.5 py-1">
+                  <View className="h-2 w-2 rounded-full bg-emerald-400" />
+                  <Text className="text-[10px] font-bold text-emerald-200">
+                    {lang === "tr" ? "Bugün aktif" : "Active today"}
+                  </Text>
+                </View>
+              ) : null}
+
+              {user.active_responder ? (
+                <View className="flex-row items-center gap-1 rounded-full border border-amber-400/45 bg-amber-950/75 px-2.5 py-1">
+                  <Text className="text-[10px] font-bold text-amber-200">
+                    ⚡ {lang === "tr" ? "Cevap Veren" : "Responsive"}
+                  </Text>
+                </View>
+              ) : null}
+
+              {isFreeNow ? (
+                <View className="flex-row items-center gap-1 rounded-full border border-emerald-400/70 bg-emerald-500/25 px-2.5 py-1">
+                  <Zap size={11} color="#6ee7b7" />
+                  <Text className="text-[10px] font-black text-emerald-100">
+                    {lang === "tr" ? "Şu An Müsait" : "Free Now"}
+                    {user.free_now_activity ? ` · ${user.free_now_activity}` : ""}
+                  </Text>
+                </View>
+              ) : null}
+
+              {user.live_vibe ? (
+                <View className="flex-row items-center gap-1.5 rounded-full border border-pink-400/50 bg-pink-950/75 px-3 py-1">
+                  <Text className="text-[10px] font-black tracking-wider text-pink-300">
+                    {t("settings.liveVibeBadge")}
+                  </Text>
+                  <Text className="text-xs font-bold text-white">
+                    {translateProfileOption(user.live_vibe, lang)}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
 
             <View className="flex-row items-center justify-between mt-3 pt-2 border-t border-white/10">
               <Text className="text-[11px] text-zinc-400 font-medium">
-                Profil detayları için aşağı kaydırın
+                {t("profile.scrollHint")}
               </Text>
               <ChevronDown size={14} color="#a1a1aa" />
             </View>
           </View>
         </View>
 
-        {/* 2. BİLGİ BLOĞU 1 (Hakkında, Bildiği Diller, Alkol / Tütün, İletişim) */}
+        {/* Küçük Thumbnail Şeridi (2+ fotoğraf varsa hızlı geçiş) */}
+        {userPhotos.length > 1 ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+            {userPhotos.map((uri, idx) => (
+              <Pressable
+                key={`thumb-${idx}`}
+                onPress={() => setPhotoIndex(idx)}
+                style={{
+                  width: 56,
+                  height: 68,
+                  borderRadius: 12,
+                  overflow: "hidden",
+                  borderWidth: 2,
+                  borderColor: idx === photoIndex ? "#FF007F" : "#27272a",
+                }}
+              >
+                <Image
+                  source={{ uri: optimizeImageUrl(uri, "avatar") || uri }}
+                  style={{ width: "100%", height: "100%" }}
+                  resizeMode="cover"
+                />
+              </Pressable>
+            ))}
+          </ScrollView>
+        ) : null}
+
+        {/* KESİŞEN YOLLAR KARTI (Kullanıcıyla ortak noktalarda yollar kesiştiyse) */}
+        {user.crossing && user.crossing.crossing_count > 0 ? (
+          <View className="rounded-2xl border border-cyan-500/45 bg-cyan-950/30 p-4">
+            <View className="flex-row items-center gap-2.5">
+              <View className="h-10 w-10 items-center justify-center rounded-xl bg-cyan-500/20 border border-cyan-400/40">
+                <Compass size={20} color="#22d3ee" />
+              </View>
+              <View className="flex-1">
+                <Text className="text-sm font-black text-cyan-100">
+                  {lang === "tr"
+                    ? `Yollarınız ${user.crossing.crossing_count} kez kesişti!`
+                    : `You crossed paths ${user.crossing.crossing_count} times!`}
+                </Text>
+                {user.crossing.last_location_name ? (
+                  <Text className="text-xs text-cyan-300/90 mt-0.5">
+                    {lang === "tr" ? "Son nokta:" : "Last spot:"} {user.crossing.last_location_name}
+                  </Text>
+                ) : null}
+              </View>
+            </View>
+            {user.crossing.spots && user.crossing.spots.length > 0 ? (
+              <View className="flex-row flex-wrap gap-1.5 mt-3">
+                {user.crossing.spots.slice(0, 4).map((sp, i) => (
+                  <View
+                    key={`spot-${i}`}
+                    className="flex-row items-center gap-1 rounded-full border border-cyan-500/35 bg-zinc-950/70 px-2.5 py-1"
+                  >
+                    <MapPin size={10} color="#22d3ee" />
+                    <Text className="text-[11px] font-semibold text-cyan-200">
+                      {sp.location_name}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        {/* SPOTIFY & MÜZİK KARTI */}
+        {user.favorite_song || user.favorite_artist || user.spotify_username ? (
+          <View className="rounded-2xl border border-emerald-500/35 bg-emerald-950/20 p-4 gap-2.5">
+            <View className="flex-row items-center justify-between gap-2">
+              <View className="flex-row items-center gap-2.5 flex-1 min-w-0">
+                <View
+                  className="h-10 w-10 items-center justify-center rounded-xl"
+                  style={{ backgroundColor: "rgba(29, 185, 84, 0.2)", borderWidth: 1, borderColor: "rgba(29, 185, 84, 0.5)" }}
+                >
+                  <Music size={19} color="#1DB954" />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text className="text-[10px] font-black uppercase tracking-wider text-emerald-400">
+                    {lang === "tr" ? "Müzik & Spotify" : "Music & Spotify"}
+                  </Text>
+                  <Text className="text-sm font-black text-white" numberOfLines={1}>
+                    {user.favorite_song || user.favorite_artist || `@${user.spotify_username}`}
+                  </Text>
+                  {user.favorite_song && user.favorite_artist ? (
+                    <Text className="text-xs text-zinc-400" numberOfLines={1}>
+                      {user.favorite_artist}
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+              {user.spotify_username ? (
+                <Pressable
+                  onPress={() => {
+                    const clean = user.spotify_username!.replace(/^@/, "").trim();
+                    if (clean) {
+                      void Linking.openURL(`https://open.spotify.com/user/${encodeURIComponent(clean)}`);
+                    }
+                  }}
+                  className="flex-row items-center gap-1 rounded-full border border-emerald-500/50 bg-emerald-500/15 px-3 py-1.5"
+                >
+                  <Text className="text-[11px] font-bold text-emerald-300">
+                    @{user.spotify_username.replace(/^@/, "")}
+                  </Text>
+                  <ExternalLink size={11} color="#6ee7b7" />
+                </Pressable>
+              ) : null}
+            </View>
+            {user.music_genres && user.music_genres.length > 0 ? (
+              <View className="flex-row flex-wrap gap-1.5">
+                {user.music_genres.map((g, idx) => (
+                  <View
+                    key={`mg-${idx}`}
+                    className="rounded-full border border-emerald-500/30 bg-zinc-950/60 px-2.5 py-0.5"
+                  >
+                    <Text className="text-[11px] font-semibold text-emerald-200">{g}</Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        {/* 2. BİLGİ BLOĞU 1 */}
         <View className="rounded-2xl border border-zinc-800/80 bg-zinc-900/90 p-4 gap-3.5">
           {user.bio ? (
             <View className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5">
               <Text className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-1">
-                Hakkında
+                {t("profile.about")}
               </Text>
-              <Text className="text-sm leading-relaxed text-zinc-200">
-                {user.bio}
-              </Text>
+              <Text className="text-sm leading-relaxed text-zinc-200">{user.bio}</Text>
             </View>
           ) : null}
 
-          {/* Bildiği Diller */}
           {user.languages && user.languages.length > 0 && (
             <View>
               <View className="flex-row items-center gap-1.5 mb-2">
                 <Globe size={14} color="#38bdf8" />
                 <Text className="text-xs font-bold uppercase tracking-wider text-zinc-300">
-                  Bildiği Diller
+                  {t("profile.languages")}
                 </Text>
               </View>
               <View className="flex-row flex-wrap gap-2">
-                {user.languages.map((lang, idx) => (
+                {user.languages.map((langItem, idx) => (
                   <View
                     key={`lang-${idx}`}
-                    className="flex-row items-center gap-1 rounded-full border border-sky-500/30 bg-sky-950/30 px-3 py-1"
+                    className="rounded-full border border-sky-500/30 bg-sky-950/30 px-3 py-1"
                   >
-                    <Text className="text-xs font-semibold text-sky-200">{lang}</Text>
+                    <Text className="text-xs font-semibold text-sky-200">
+                      {translateProfileOption(langItem, lang)}
+                    </Text>
                   </View>
                 ))}
               </View>
             </View>
           )}
 
-          {/* Alışkanlıklar & İletişim */}
           {(user.alcohol_habit || user.smoking_habit || user.communication_style) && (
             <View className="pt-2 border-t border-zinc-800/60">
               <Text className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-2">
-                Alışkanlıklar & İletişim
+                {t("profile.habitsComm")}
               </Text>
               <View className="flex-row flex-wrap gap-2">
                 {user.alcohol_habit && (
                   <View className="flex-row items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-950/30 px-3 py-1.5">
                     <Wine size={13} color="#6ee7b7" />
                     <Text className="text-xs font-semibold text-emerald-200">
-                      Alkol: {user.alcohol_habit}
+                      {t("profile.alcohol")}: {translateProfileOption(user.alcohol_habit, lang)}
                     </Text>
                   </View>
                 )}
@@ -305,7 +577,7 @@ export function ProfileDetailView({
                   <View className="flex-row items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-800/80 px-3 py-1.5">
                     <Cigarette size={13} color="#a1a1aa" />
                     <Text className="text-xs font-semibold text-zinc-300">
-                      Tütün: {user.smoking_habit}
+                      {t("profile.smoking")}: {translateProfileOption(user.smoking_habit, lang)}
                     </Text>
                   </View>
                 )}
@@ -314,7 +586,7 @@ export function ProfileDetailView({
                   <View className="flex-row items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-950/30 px-3 py-1.5">
                     <MessageSquare size={13} color="#7dd3fc" />
                     <Text className="text-xs font-semibold text-sky-200">
-                      {user.communication_style}
+                      {translateProfileOption(user.communication_style, lang)}
                     </Text>
                   </View>
                 )}
@@ -323,29 +595,18 @@ export function ProfileDetailView({
           )}
         </View>
 
-        {/* 3. KULLANICININ 2. FOTOĞRAFI */}
-        {photo2 && (
-          <View className="w-full h-[430px] overflow-hidden rounded-2xl bg-zinc-900 border border-zinc-800/60">
-            <Image
-              source={{ uri: photo2 }}
-              className="h-full w-full object-cover"
-              resizeMode="cover"
-            />
-          </View>
-        )}
-
-        {/* 4. BİLGİ BLOĞU 2 (Aradığım Şey, MBTI, Eğitim, Burç, Evcil Hayvan, Yaşam Tarzı, Aktiviteler) */}
+        {/* 3. BİLGİ BLOĞU 2 */}
         <View className="rounded-2xl border border-zinc-800/80 bg-zinc-900/90 p-4 gap-3.5">
           <View>
             <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">
-              Kişisel Bilgiler & Hedefler
+              {t("profile.personalGoals")}
             </Text>
             <View className="flex-row flex-wrap gap-2">
               {user.looking_for && (
                 <View className="flex-row items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-950/30 px-3 py-1.5">
                   <Compass size={13} color="#fcd34d" />
                   <Text className="text-xs font-semibold text-amber-200">
-                    {user.looking_for}
+                    {translateProfileOption(user.looking_for, lang)}
                   </Text>
                 </View>
               )}
@@ -354,7 +615,7 @@ export function ProfileDetailView({
                 <View className="flex-row items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-950/30 px-3 py-1.5">
                   <Sparkles size={13} color="#c4b5fd" />
                   <Text className="text-xs font-semibold text-violet-200">
-                    {user.personality_type}
+                    {translateProfileOption(user.personality_type, lang)}
                   </Text>
                 </View>
               )}
@@ -363,7 +624,7 @@ export function ProfileDetailView({
                 <View className="flex-row items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-950/30 px-3 py-1.5">
                   <GraduationCap size={13} color="#a5b4fc" />
                   <Text className="text-xs font-semibold text-indigo-200">
-                    {user.education_level}
+                    {translateProfileOption(user.education_level, lang)}
                   </Text>
                 </View>
               )}
@@ -372,7 +633,7 @@ export function ProfileDetailView({
                 <View className="flex-row items-center gap-1.5 rounded-full border border-fuchsia-500/30 bg-fuchsia-950/30 px-3 py-1.5">
                   <Smile size={13} color="#f0abfc" />
                   <Text className="text-xs font-semibold text-fuchsia-200">
-                    Burç: {user.zodiac_sign}
+                    {t("profile.zodiac")}: {translateProfileOption(user.zodiac_sign, lang)}
                   </Text>
                 </View>
               )}
@@ -381,18 +642,17 @@ export function ProfileDetailView({
                 <View className="flex-row items-center gap-1.5 rounded-full border border-orange-500/30 bg-orange-950/30 px-3 py-1.5">
                   <PawPrint size={13} color="#fdba74" />
                   <Text className="text-xs font-semibold text-orange-200">
-                    Evcil Hayvan: {user.pets}
+                    {t("profile.pets")}: {translateProfileOption(user.pets, lang)}
                   </Text>
                 </View>
               )}
             </View>
           </View>
 
-          {/* Yaşam Tarzı Etiketleri */}
           {user.lifestyle_tags && user.lifestyle_tags.length > 0 && (
             <View className="pt-2 border-t border-zinc-800/60">
               <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">
-                Yaşam Tarzı
+                {t("profile.lifestyle")}
               </Text>
               <View className="flex-row flex-wrap gap-2">
                 {user.lifestyle_tags.map((tag, idx) => (
@@ -400,19 +660,20 @@ export function ProfileDetailView({
                     key={`tag-${idx}`}
                     className="rounded-full border border-zinc-700/80 bg-zinc-800/70 px-3 py-1"
                   >
-                    <Text className="text-xs font-medium text-zinc-200">#{tag}</Text>
+                    <Text className="text-xs font-medium text-zinc-200">
+                      #{translateProfileOption(tag, lang)}
+                    </Text>
                   </View>
                 ))}
               </View>
             </View>
           )}
 
-          {/* Aktiviteler & Sporlar */}
           {((user.favorite_activities && user.favorite_activities.length > 0) ||
             (user.sports && user.sports.length > 0)) && (
             <View className="pt-2 border-t border-zinc-800/60">
               <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">
-                Aktiviteler & Spor
+                {t("profile.activitiesSports")}
               </Text>
               <View className="flex-row flex-wrap gap-2">
                 {(user.favorite_activities || []).map((act, i) => (
@@ -420,7 +681,9 @@ export function ProfileDetailView({
                     key={`act-${i}`}
                     className="rounded-full border border-rose-500/30 bg-rose-950/30 px-3 py-1"
                   >
-                    <Text className="text-xs font-medium text-rose-200">{act}</Text>
+                    <Text className="text-xs font-medium text-rose-200">
+                      {translateProfileOption(act, lang)}
+                    </Text>
                   </View>
                 ))}
                 {(user.sports || []).map((sp, i) => (
@@ -428,7 +691,9 @@ export function ProfileDetailView({
                     key={`sp-${i}`}
                     className="rounded-full border border-teal-500/30 bg-teal-950/30 px-3 py-1"
                   >
-                    <Text className="text-xs font-medium text-teal-200">{sp}</Text>
+                    <Text className="text-xs font-medium text-teal-200">
+                      {translateProfileOption(sp, lang)}
+                    </Text>
                   </View>
                 ))}
               </View>
@@ -436,25 +701,13 @@ export function ProfileDetailView({
           )}
         </View>
 
-        {/* 5. KULLANICININ 3. FOTOĞRAFI (Varsa) */}
-        {photo3 && (
-          <View className="w-full h-[430px] overflow-hidden rounded-2xl bg-zinc-900 border border-zinc-800/60">
-            <Image
-              source={{ uri: photo3 }}
-              className="h-full w-full object-cover"
-              resizeMode="cover"
-            />
-          </View>
-        )}
-
-        {/* 6. EN ALTTA: VİBE RADAR GRAFİĞİ (Altıgen & Dışa Parlayan Glow) */}
+        {/* 4. VİBE RADARI */}
         <View className="rounded-2xl border border-zinc-800/80 bg-zinc-900/90 p-4 items-center">
           <View className="flex-row items-center gap-1.5 mb-2">
             <Sparkles size={16} color="#FF007F" />
-            <Text className="text-sm font-black text-white tracking-wide">Vibe Radarı</Text>
+            <Text className="text-sm font-black text-white tracking-wide">{t("radar.title")}</Text>
           </View>
-
-          <View className="py-2">
+          <View className="py-1">
             <VibeRadarChart
               humor={user.personality_humor ?? 50}
               energy={user.personality_energy ?? 50}
@@ -462,33 +715,33 @@ export function ProfileDetailView({
               weekend={user.personality_weekend ?? 50}
               loveLanguage={user.personality_love_language ?? 50}
               firstStep={user.personality_first_step ?? 50}
-              size={260}
-              glow={true}
+              size={250}
+              glow={false}
             />
           </View>
         </View>
 
-        {/* ENGELLEMEK VE BİLDİRİ BUTONLARI (Vibe Radarının Altında) */}
-        <View className="flex-row items-center justify-center gap-3 pt-3 pb-2">
+        {/* ENGELLE & BİLDİR */}
+        <View className="flex-row items-center justify-center gap-3 pt-2 pb-2">
           <Pressable
             onPress={handleBlockUser}
             className="flex-1 flex-row items-center justify-center gap-2 h-12 rounded-2xl border border-zinc-800 bg-zinc-900/80 active:bg-rose-950/30"
           >
-            <Ban size={16} color="#a1a1aa" />
-            <Text className="text-xs font-bold text-zinc-300">Engellemek</Text>
+            <Ban size={15} color="#a1a1aa" />
+            <Text className="text-xs font-bold text-zinc-300">{t("profile.block")}</Text>
           </Pressable>
 
           <Pressable
             onPress={() => setReportModalOpen(true)}
             className="flex-1 flex-row items-center justify-center gap-2 h-12 rounded-2xl border border-zinc-800 bg-zinc-900/80 active:bg-amber-950/30"
           >
-            <Flag size={16} color="#f59e0b" />
-            <Text className="text-xs font-bold text-amber-400">Bildiri</Text>
+            <Flag size={15} color="#f59e0b" />
+            <Text className="text-xs font-bold text-amber-400">{t("profile.report")}</Text>
           </Pressable>
         </View>
       </ScrollView>
 
-      {/* BİLDİRİ (REPORT) MODALI */}
+      {/* REPORT MODAL */}
       <Modal
         visible={reportModalOpen}
         transparent
@@ -502,11 +755,10 @@ export function ProfileDetailView({
           <Pressable
             onPress={(e) => e.stopPropagation()}
             className="w-full max-w-sm rounded-3xl border border-zinc-800 bg-zinc-950 p-6"
-            style={{ elevation: 12 }}
           >
             <View className="flex-row items-center justify-between pb-3 border-b border-zinc-900 mb-4">
               <Text className="text-base font-black text-white flex-1 pr-2">
-                {user.name}'i bildirmek mi istiyorsun?
+                {t("profile.reportQuestion", { name: user.name })}
               </Text>
               <Pressable
                 onPress={() => setReportModalOpen(false)}
@@ -516,12 +768,10 @@ export function ProfileDetailView({
               </Pressable>
             </View>
 
-            <Text className="text-xs text-zinc-400 mb-3">
-              Lütfen şikayet nedeninizi seçin:
-            </Text>
+            <Text className="text-xs text-zinc-400 mb-3">{t("profile.reportSelect")}</Text>
 
             <View className="gap-2 mb-6">
-              {REPORT_REASONS.map((reason) => {
+              {reportReasons.map((reason) => {
                 const isSel = selectedReason === reason;
                 return (
                   <Pressable
@@ -534,7 +784,7 @@ export function ProfileDetailView({
                     }`}
                   >
                     <Text
-                      className={`text-xs font-semibold ${
+                      className={`text-xs font-semibold flex-1 pr-2 ${
                         isSel ? "text-amber-300" : "text-zinc-300"
                       }`}
                     >
@@ -549,20 +799,20 @@ export function ProfileDetailView({
             <View className="flex-row gap-3">
               <Pressable
                 onPress={() => setReportModalOpen(false)}
-                className="flex-1 h-12 items-center justify-center rounded-xl bg-zinc-900 border border-zinc-800 active:bg-zinc-800"
+                className="flex-1 h-12 items-center justify-center rounded-xl bg-zinc-900 border border-zinc-800"
               >
-                <Text className="text-xs font-bold text-zinc-400">İptal</Text>
+                <Text className="text-xs font-bold text-zinc-400">{t("common.cancel")}</Text>
               </Pressable>
 
               <Pressable
                 onPress={handleSubmitReport}
                 disabled={submittingReport}
-                className="flex-1 h-12 items-center justify-center rounded-xl bg-amber-600 active:bg-amber-700"
+                className="flex-1 h-12 items-center justify-center rounded-xl bg-amber-600"
               >
                 {submittingReport ? (
                   <ActivityIndicator color="#ffffff" size="small" />
                 ) : (
-                  <Text className="text-xs font-black text-white">Evet, bildir</Text>
+                  <Text className="text-xs font-black text-white">{t("profile.reportConfirm")}</Text>
                 )}
               </Pressable>
             </View>
@@ -571,4 +821,4 @@ export function ProfileDetailView({
       </Modal>
     </>
   );
-}
+});

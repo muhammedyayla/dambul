@@ -38,13 +38,29 @@ import {
   Globe,
   Heart,
   Ruler,
+  BadgeCheck,
+  ShieldCheck,
+  RefreshCw,
+  History,
+  CheckCheck,
+  MapPin,
+  FileText,
+  Trash2,
+  Music,
 } from "lucide-react-native";
-import { apiGet, apiPatch, apiPost, apiDelete } from "../src/api";
-import { clearToken } from "../src/auth";
-import { pickAndUploadPhoto } from "../src/upload";
+import { apiDelete, apiGet, apiPatch, apiPost, ApiError } from "../src/api";
+import { useUser } from "../src/context/UserContext";
+import { useI18n } from "../src/i18n";
+import { translateProfileOption } from "../src/i18n/profileOptionTranslations";
+import { optimizeImageUrl } from "../src/lib/imageUrl";
 import type { SessionUser } from "../src/types";
+import { BrandedLoader } from "../src/components/BrandedLoader";
+import { LegalKvkkModal } from "../src/components/LegalKvkkModal";
+import { LocationPermissionModal } from "../src/components/LocationPermissionModal";
 import { PersonalitySliders } from "../src/components/PersonalitySliders";
 import { VibeRadarChart } from "../src/components/VibeRadarChart";
+import { PhotoManagerModal } from "../src/components/PhotoManagerModal";
+import { LanguagePickerModal } from "../src/components/LanguagePickerModal";
 import {
   PERSONALITY_TYPES,
   ALCOHOL_OPTIONS,
@@ -201,14 +217,25 @@ const CATEGORIES: CategoryDef[] = [
 export default function SettingsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const { width: screenWidth } = useWindowDimensions();
-  const [user, setUser] = useState<SessionUser | null>(null);
-  const [name, setName] = useState("");
-  const [city, setCity] = useState("");
-  const [bio, setBio] = useState("");
-  const [height, setHeight] = useState("");
+  const {
+    user: cachedUser,
+    setUser: setGlobalUser,
+    clearUser,
+    showToast,
+  } = useUser();
+  const { t, lang, languageOption } = useI18n();
+
+  const [user, setLocalUser] = useState<SessionUser | null>(cachedUser);
+  const [initialLoading, setInitialLoading] = useState(!cachedUser);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [name, setName] = useState(cachedUser?.name || "");
+  const [city, setCity] = useState(cachedUser?.city || "");
+  const [bio, setBio] = useState(cachedUser?.bio || "");
+  const [height, setHeight] = useState(cachedUser?.height != null ? String(cachedUser.height) : "");
   const [photosOpen, setPhotosOpen] = useState(false);
+  const [languageModalOpen, setLanguageModalOpen] = useState(false);
   const [genderOpen, setGenderOpen] = useState(false);
   const [heightOpen, setHeightOpen] = useState(false);
   const [liveVibeSheet, setLiveVibeSheet] = useState<LiveVibeSheet>(null);
@@ -216,34 +243,69 @@ export default function SettingsScreen() {
   const [savingVibe, setSavingVibe] = useState(false);
   const [basicsY, setBasicsY] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [legalOpen, setLegalOpen] = useState(false);
+  const [locationModalOpen, setLocationModalOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+
+  const setUser = (next: SessionUser | null) => {
+    setLocalUser(next);
+    setGlobalUser(next);
+  };
 
   // Multi-Select Modal State
   const [activeCategory, setActiveCategory] = useState<CategoryDef | null>(null);
   const [tempSelections, setTempSelections] = useState<string[]>([]);
   const [modalSearch, setModalSearch] = useState("");
 
-  useEffect(() => {
-    void (async () => {
-      try {
-        const me = await apiGet<SessionUser>("/api/auth/me");
-        setUser(me);
-        setName(me.name || "");
-        setCity(me.city || "");
-        setBio(me.bio || "");
-        setHeight(me.height != null ? String(me.height) : "");
-      } catch {
-        /* ignore */
+  const syncFormFields = (me: SessionUser) => {
+    setName(me.name || "");
+    setCity(me.city || "");
+    setBio(me.bio || "");
+    setHeight(me.height != null ? String(me.height) : "");
+  };
+
+  const fetchLatestUser = async (silent: boolean) => {
+    if (!silent) setInitialLoading(true);
+    setLoadError(null);
+    try {
+      const me = await apiGet<SessionUser>("/api/auth/me");
+      setUser(me);
+      syncFormFields(me);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        await clearUser();
+        router.replace("/login");
+        return;
       }
-    })();
+      if (!cachedUser && !user) {
+        setLoadError(
+          err instanceof Error ? err.message : "Profil bilgileri sunucudan alınamadı."
+        );
+      }
+    } finally {
+      setInitialLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    // Önbellekte kullanıcı varsa anında göster, arka planda sessizce tazele (sıfır bekleme)
+    void fetchLatestUser(Boolean(cachedUser));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const patch = async (body: Record<string, unknown>) => {
+    // Tercih ve switch değişikliklerinde anında UI tepkisi için iyimser güncelleme
+    if (user) {
+      setUser({ ...user, ...(body as Partial<SessionUser>) });
+    }
     try {
       const next = await apiPatch<SessionUser>("/api/users/me", body);
       setUser(next);
       return next;
-    } catch {
-      Alert.alert("Hata", "Güncelleme kaydedilemedi.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("common.error");
+      showToast(msg, "error");
       return null;
     }
   };
@@ -258,7 +320,7 @@ export default function SettingsScreen() {
         bio: bio.trim() || null,
         height: Number.isNaN(h) ? null : h,
       });
-      if (next) Alert.alert("Başarılı", "Temel bilgileriniz kaydedildi.");
+      if (next) showToast(t("settings.savedBasics"), "success");
     } finally {
       setSaving(false);
     }
@@ -278,7 +340,7 @@ export default function SettingsScreen() {
     setDraftLanguages((current) => {
       if (current.includes(language)) return current.filter((item) => item !== language);
       if (current.length >= 3) {
-        Alert.alert("En fazla 3 dil", "Profilinizde en fazla üç dil seçebilirsiniz.");
+        Alert.alert(t("settings.maxLangTitle"), t("settings.maxLangBody"));
         return current;
       }
       return [...current, language];
@@ -317,11 +379,29 @@ export default function SettingsScreen() {
 
   const logout = async () => {
     try {
-      await clearToken();
-      await apiPost("/api/auth/logout", {});
+      await clearUser();
+      await apiPost("/api/auth/logout", {}).catch(() => undefined);
       router.replace("/login");
     } catch {
       router.replace("/login");
+    }
+  };
+
+  const handlePermanentDeleteAccount = async () => {
+    setDeletingAccount(true);
+    try {
+      await apiDelete("/api/users/me");
+      await clearUser();
+      setDeleteConfirmOpen(false);
+      showToast(
+        lang === "tr" ? "Hesabınız kalıcı olarak silindi." : "Your account was permanently deleted.",
+        "info"
+      );
+      router.replace("/login");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t("common.error"), "error");
+    } finally {
+      setDeletingAccount(false);
     }
   };
 
@@ -361,8 +441,8 @@ export default function SettingsScreen() {
         tempSelections.length >= activeCategory.maxSelections
       ) {
         Alert.alert(
-          "Maksimum Seçim",
-          `Bu kategori için en fazla ${activeCategory.maxSelections} seçim yapabilirsiniz.`
+          t("settings.maxSelectTitle"),
+          t("settings.maxSelectBody", { max: activeCategory.maxSelections })
         );
         return;
       }
@@ -400,13 +480,17 @@ export default function SettingsScreen() {
     await patch({ [key]: valueToSend });
   };
 
-  // Filtered options in modal
+  // Filtered options in modal (matches both canonical & translated labels)
   const filteredModalOptions = useMemo(() => {
     if (!activeCategory) return [];
     if (!modalSearch.trim()) return activeCategory.options;
     const q = modalSearch.toLowerCase();
-    return activeCategory.options.filter((opt) => opt.toLowerCase().includes(q));
-  }, [activeCategory, modalSearch]);
+    return activeCategory.options.filter(
+      (opt) =>
+        opt.toLowerCase().includes(q) ||
+        translateProfileOption(opt, lang).toLowerCase().includes(q)
+    );
+  }, [activeCategory, modalSearch, lang]);
 
   const orbitStageWidth = Math.min(300, screenWidth - 40);
   const avatarLeft = (orbitStageWidth - 160) / 2;
@@ -416,24 +500,54 @@ export default function SettingsScreen() {
   const lookingForEmoji = user?.looking_for?.split(" ")[0];
   const moodEmoji = user?.live_vibe?.split(" ")[0];
 
+  if (initialLoading && !user) {
+    return <BrandedLoader label={t("settings.title")} subtitle={t("settings.opening")} size={80} />;
+  }
+
   if (!user) {
     return (
       <SafeAreaView
         edges={["top"]}
-        style={{ flex: 1, backgroundColor: "#09090b", alignItems: "center", justifyContent: "center" }}
+        style={{ flex: 1, backgroundColor: "#09090b", alignItems: "center", justifyContent: "center", padding: 24 }}
       >
-        <ActivityIndicator size="large" color="#8b5cf6" />
+        <Text className="text-lg font-black text-white text-center">{t("settings.loadError")}</Text>
+        <Text className="text-xs text-zinc-400 text-center mt-2 max-w-xs leading-5">
+          {loadError || t("settings.loadError")}
+        </Text>
+        <View className="flex-row gap-3 mt-6">
+          <Pressable
+            onPress={() => void fetchLatestUser(false)}
+            className="flex-row items-center gap-2 rounded-2xl bg-violet-600 px-5 py-3 active:bg-violet-700"
+          >
+            <RefreshCw size={15} color="#ffffff" />
+            <Text className="text-xs font-bold text-white">{t("common.retry")}</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => router.replace("/(tabs)/map")}
+            className="rounded-2xl bg-zinc-800 px-5 py-3 active:bg-zinc-700"
+          >
+            <Text className="text-xs font-bold text-white">{t("settings.backToMap")}</Text>
+          </Pressable>
+        </View>
+        <Pressable
+          onPress={() => router.replace("/login")}
+          className="mt-4 px-4 py-2"
+        >
+          <Text className="text-xs text-zinc-500 underline">{t("settings.goLogin")}</Text>
+        </Pressable>
       </SafeAreaView>
     );
   }
+
+  const heroAvatarUrl = optimizeImageUrl(user.avatar_url, "card");
 
   return (
     <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: "#09090b" }}>
       {/* Header */}
       <View className="flex-row items-center justify-between px-5 pt-3 pb-4 border-b border-zinc-900">
         <View>
-          <Text className="text-xl font-black text-white">Ayarlar</Text>
-          <Text className="text-xs text-zinc-400">Profil ve tercihler</Text>
+          <Text className="text-xl font-black text-white">{t("settings.title")}</Text>
+          <Text className="text-xs text-zinc-400">{t("settings.subtitle")}</Text>
         </View>
         <Pressable
           onPress={() => router.replace("/(tabs)/map")}
@@ -450,18 +564,19 @@ export default function SettingsScreen() {
         {/* Profile photo with distinct orbit actions */}
         <View className="items-center">
           <View style={{ width: orbitStageWidth, height: 218, position: "relative" }}>
-            <View
+            <Pressable
+              onPress={() => setPhotosOpen(true)}
               className="absolute items-center justify-center overflow-hidden rounded-full border-2 border-zinc-700 bg-zinc-900"
-              style={{ width: 160, height: 160, left: avatarLeft, top: 32, elevation: 8 }}
+              style={{ width: 160, height: 160, left: avatarLeft, top: 32 }}
             >
-              {user.avatar_url ? (
-                <Image source={{ uri: user.avatar_url }} className="h-full w-full object-cover" />
+              {heroAvatarUrl ? (
+                <Image source={{ uri: heroAvatarUrl }} className="h-full w-full" resizeMode="cover" />
               ) : (
                 <Text className="text-4xl font-bold text-zinc-500">
                   {user.name ? user.name.slice(0, 1) : "D"}
                 </Text>
               )}
-            </View>
+            </Pressable>
 
             {[
               {
@@ -532,16 +647,28 @@ export default function SettingsScreen() {
             ))}
           </View>
 
-          <Text className="text-xl font-black text-white mt-3">{user.name}</Text>
+          <View className="flex-row items-center gap-1.5 mt-3">
+            <Text className="text-xl font-black text-white">{user.name}</Text>
+            {user.is_verified ? <BadgeCheck size={19} color="#38bdf8" /> : null}
+          </View>
+          {user.role === "admin" ? (
+            <Pressable
+              onPress={() => router.push("/admin" as any)}
+              className="mt-3 flex-row items-center gap-2 rounded-full border border-violet-500/50 bg-violet-600/20 px-4 py-2 active:bg-violet-600/35"
+            >
+              <ShieldCheck size={15} color="#c4b5fd" />
+              <Text className="text-xs font-black text-violet-200">{t("settings.openAdmin")}</Text>
+            </Pressable>
+          ) : null}
         </View>
 
         {/* Basic Fields */}
         <View className="gap-4" onLayout={(event) => setBasicsY(event.nativeEvent.layout.y)}>
-          <Text className="text-sm font-bold text-zinc-300">Temel Bilgiler</Text>
+          <Text className="text-sm font-bold text-zinc-300">{t("settings.basics")}</Text>
 
           <View>
             <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-1.5">
-              İsim
+              {t("settings.name")}
             </Text>
             <TextInput
               value={name}
@@ -552,23 +679,20 @@ export default function SettingsScreen() {
 
           <View>
             <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-1.5">
-              Benim geldiğim yer
+              {t("settings.from")}
             </Text>
             <TextInput
               value={city}
               onChangeText={setCity}
-              placeholder="Şehir, ilçe veya semt yazın"
+              placeholder={t("settings.fromPlaceholder")}
               placeholderTextColor="#71717a"
               className="h-12 rounded-xl border border-zinc-800 bg-zinc-900 px-4 text-white"
             />
-            <Text className="text-[11px] text-zinc-500 mt-1">
-              İstediğiniz şehir, ilçe veya semti yazıp kaydedebilirsiniz.
-            </Text>
           </View>
 
           <View>
             <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-1.5">
-              Cinsiyet
+              {t("settings.gender")}
             </Text>
             <Pressable
               onPress={() => setGenderOpen(true)}
@@ -576,10 +700,10 @@ export default function SettingsScreen() {
             >
               <Text className={user.gender ? "text-white" : "text-zinc-500"}>
                 {user.gender === "female"
-                  ? "Kadın"
+                  ? t("gender.female")
                   : user.gender === "male"
-                    ? "Erkek"
-                    : "Seçin"}
+                    ? t("gender.male")
+                    : t("settings.notSelected")}
               </Text>
               <ChevronRight size={18} color="#71717a" />
             </Pressable>
@@ -587,14 +711,14 @@ export default function SettingsScreen() {
 
           <View>
             <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-1.5">
-              Hakkında (Bio)
+              {t("settings.bio")}
             </Text>
             <TextInput
               value={bio}
               onChangeText={setBio}
               multiline
               numberOfLines={3}
-              placeholder="Kendinden bahset..."
+              placeholder={t("onboarding.bioPlaceholder")}
               placeholderTextColor="#71717a"
               style={{ minHeight: 70, textAlignVertical: "top" }}
               className="rounded-xl border border-zinc-800 bg-zinc-900 p-3 text-white text-sm"
@@ -603,13 +727,13 @@ export default function SettingsScreen() {
 
           <View>
             <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-1.5">
-              Boy (cm)
+              {t("settings.height")}
             </Text>
             <Pressable
               onPress={() => setHeightOpen(true)}
               className="h-12 flex-row items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900 px-4"
             >
-              <Text className="text-white">{height ? `${height} cm` : "Boyunu paylaş"}</Text>
+              <Text className="text-white">{height ? `${height} cm` : t("settings.height")}</Text>
               <ChevronRight size={18} color="#71717a" />
             </Pressable>
           </View>
@@ -619,7 +743,7 @@ export default function SettingsScreen() {
             className="h-12 items-center justify-center rounded-xl bg-zinc-800 active:bg-zinc-700"
           >
             <Text className="font-semibold text-white">
-              {saving ? "Kaydediliyor..." : "Kaydet"}
+              {saving ? t("common.saving") : t("common.save")}
             </Text>
           </Pressable>
         </View>
@@ -628,18 +752,18 @@ export default function SettingsScreen() {
 
         {/* Preferences */}
         <View className="gap-5 rounded-[24px] border border-zinc-800 bg-[#18181b] p-5">
-          <Text className="text-xl font-bold text-white">Tercihler</Text>
+          <Text className="text-xl font-bold text-white">{t("settings.preferences")}</Text>
 
           <View>
             <Text className="mb-3 text-base font-bold text-white">
-              Görmek İstiyorum
+              {t("settings.wantToSee")}
             </Text>
             <View className="flex-row gap-2">
               {(
                 [
-                  { label: "Kadınlar", val: "female" },
-                  { label: "Erkekler", val: "male" },
-                  { label: "Herkes", val: "everyone" },
+                  { label: t("settings.women"), val: "female" },
+                  { label: t("settings.men"), val: "male" },
+                  { label: t("settings.everyone"), val: "everyone" },
                 ] as const
               ).map((item) => (
                 <Pressable
@@ -669,8 +793,8 @@ export default function SettingsScreen() {
           </View>
 
           <PreferenceRange
-            label="Yaş aralığı"
-            valueLabel={`${user.pref_age_min} - ${user.pref_age_max}`}
+            label={t("settings.ageRange")}
+            formatValue={(v) => `${v[0]} - ${v[1]}`}
             values={[user.pref_age_min, user.pref_age_max]}
             min={18}
             max={100}
@@ -681,19 +805,25 @@ export default function SettingsScreen() {
           />
 
           <PreferenceRange
-            label="Mesafe"
-            valueLabel={`${user.pref_distance_km >= 500 ? "max" : user.pref_distance_km === 5 ? "min" : `${user.pref_distance_km} km`}`}
+            label={t("settings.distance")}
+            formatValue={(v) =>
+              v[0] >= 500
+                ? t("settings.prefMax")
+                : v[0] <= 5
+                  ? t("settings.prefMin")
+                  : `${v[0]} km`
+            }
             values={[user.pref_distance_km]}
             min={5}
             max={500}
             snapPoints={[5, 25, 50, 100, 500]}
-            labels={["min", "25 km", "50 km", "100 km", "max"]}
+            labels={[t("settings.prefMin"), "25 km", "50 km", "100 km", t("settings.prefMax")]}
             onCommit={(values) => void patch({ pref_distance_km: values[0] })}
           />
 
           <PreferenceRange
-            label="Boy"
-            valueLabel={`${Math.min(209, user.pref_height_min)} - ${Math.min(210, user.pref_height_max)} cm`}
+            label={t("settings.prefHeight")}
+            formatValue={(v) => `${v[0]} - ${v[1]} cm`}
             values={[Math.min(209, user.pref_height_min), Math.min(210, user.pref_height_max)]}
             min={130}
             max={210}
@@ -708,7 +838,7 @@ export default function SettingsScreen() {
 
         {/* Personality Sliders */}
         <View>
-          <Text className="text-sm font-bold text-zinc-300 mb-3">Kişilik Ölçeği</Text>
+          <Text className="text-sm font-bold text-zinc-300 mb-3">{t("settings.personality")}</Text>
           <PersonalitySliders
             values={{
               personality_humor: user.personality_humor,
@@ -727,9 +857,9 @@ export default function SettingsScreen() {
         {/* PROFILE DETAILS - FULL-SCREEN MULTI-SELECT ROWS */}
         <View className="gap-3">
           <View className="mb-2">
-            <Text className="text-base font-black text-white">Profil Detayları & Alışkanlıklar</Text>
+            <Text className="text-base font-black text-white">{t("settings.detailsTitle")}</Text>
             <Text className="text-xs text-zinc-400 mt-0.5">
-              Detayları seçmek için başlıklara tıklayın
+              {t("settings.detailsSub")}
             </Text>
           </View>
 
@@ -739,22 +869,24 @@ export default function SettingsScreen() {
               const selectedItems = getSelectedItems(cat);
               const hasSelection = selectedItems.length > 0;
               const isLast = idx === CATEGORIES.length - 1;
+              const localizedTitle = t(`cat.${cat.key}` as any) || cat.title;
 
-              let summaryText = "Seçilmedi";
+              let summaryText = t("settings.notSelected");
               if (hasSelection) {
-                if (selectedItems.length === 1) {
-                  summaryText = selectedItems[0];
-                } else if (selectedItems.length === 2) {
-                  summaryText = `${selectedItems[0]}, ${selectedItems[1]}`;
+                const translated = selectedItems.map((it) => translateProfileOption(it, lang));
+                if (translated.length === 1) {
+                  summaryText = translated[0];
+                } else if (translated.length === 2) {
+                  summaryText = `${translated[0]}, ${translated[1]}`;
                 } else {
-                  summaryText = `${selectedItems[0]}, ${selectedItems[1]} (+${selectedItems.length - 2})`;
+                  summaryText = `${translated[0]}, ${translated[1]} (+${translated.length - 2})`;
                 }
               }
 
               return (
                 <Pressable
                   key={cat.key}
-                  onPress={() => openCategoryModal(cat)}
+                  onPress={() => openCategoryModal({ ...cat, title: localizedTitle })}
                   className={`flex-row items-center justify-between p-4 active:bg-zinc-800/70 ${
                     !isLast ? "border-b border-zinc-800/60" : ""
                   }`}
@@ -769,7 +901,7 @@ export default function SettingsScreen() {
 
                     <View className="flex-1">
                       <Text className="text-sm font-bold text-white tracking-wide">
-                        {cat.title}
+                        {localizedTitle}
                       </Text>
                       <Text
                         numberOfLines={1}
@@ -803,11 +935,11 @@ export default function SettingsScreen() {
 
         <View className="h-[1px] bg-zinc-900" />
 
-        {/* VİBE RADAR GRAFİĞİ (Düz / Flat - Glow Olmadan) */}
+        {/* VİBE RADAR GRAFİĞİ */}
         <View className="rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-4 items-center">
           <View className="flex-row items-center gap-1.5 mb-2">
             <Sparkles size={16} color="#c4b5fd" />
-            <Text className="text-base font-black text-white">Vibe Radarım</Text>
+            <Text className="text-base font-black text-white">{t("radar.myTitle")}</Text>
           </View>
           <View className="py-2">
             <VibeRadarChart
@@ -825,10 +957,85 @@ export default function SettingsScreen() {
 
         <View className="h-[1px] bg-zinc-900" />
 
+        {/* Spotify & Müzik Profilim */}
+        <Pressable
+          onPress={() => router.push("/music-match" as any)}
+          className="flex-row items-center justify-between rounded-2xl border border-emerald-500/35 bg-emerald-950/20 p-4 active:bg-emerald-950/35"
+        >
+          <View className="flex-row items-center gap-3 flex-1 min-w-0 pr-2">
+            <View
+              className="h-10 w-10 items-center justify-center rounded-xl"
+              style={{ backgroundColor: "rgba(29, 185, 84, 0.18)" }}
+            >
+              <Music size={20} color="#1DB954" />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text className="text-sm font-bold text-white">
+                {lang === "tr" ? "Spotify & Müzik Profilim" : "Spotify & Music Profile"}
+              </Text>
+              <Text className="text-xs text-emerald-300/90 mt-0.5" numberOfLines={1}>
+                {user.favorite_song
+                  ? `🎵 ${user.favorite_song}${user.favorite_artist ? ` · ${user.favorite_artist}` : ""}`
+                  : user.spotify_username
+                    ? `@${user.spotify_username}`
+                    : lang === "tr"
+                      ? "İsteğe bağlı Spotify & favori şarkını ekle"
+                      : "Optional Spotify username & favorite track"}
+              </Text>
+            </View>
+          </View>
+          <ChevronRight size={18} color="#34d399" />
+        </Pressable>
+
+        {/* Geçmiş Kararlarım (Decision History) */}
+        <Pressable
+          onPress={() => router.push("/decisions" as any)}
+          className="flex-row items-center justify-between rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4 active:bg-zinc-900"
+        >
+          <View className="flex-row items-center gap-3 flex-1 min-w-0 pr-2">
+            <View className="h-10 w-10 items-center justify-center rounded-xl bg-violet-500/15">
+              <History size={20} color="#c4b5fd" />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text className="text-sm font-bold text-white">{t("settings.decisionsTitle")}</Text>
+              <Text className="text-xs text-zinc-400 mt-0.5" numberOfLines={1}>
+                {t("settings.decisionsSub")}
+              </Text>
+            </View>
+          </View>
+          <ChevronRight size={18} color="#71717a" />
+        </Pressable>
+
+        {/* App Language Selector */}
+        <Pressable
+          onPress={() => setLanguageModalOpen(true)}
+          className="flex-row items-center justify-between rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4 active:bg-zinc-900"
+        >
+          <View className="flex-row items-center gap-3 flex-1 min-w-0 pr-2">
+            <View className="h-10 w-10 items-center justify-center rounded-xl bg-pink-500/15">
+              <Globe size={20} color="#f472b6" />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text className="text-sm font-bold text-white">{t("settings.languageTitle")}</Text>
+              <Text className="text-xs text-zinc-400 mt-0.5" numberOfLines={1}>
+                {t("settings.languageSub")}
+              </Text>
+            </View>
+          </View>
+          <View className="flex-row items-center gap-2">
+            <View className="rounded-full bg-zinc-800 px-3 py-1">
+              <Text className="text-xs font-bold text-white">
+                {languageOption.flag} {languageOption.nativeName}
+              </Text>
+            </View>
+            <ChevronRight size={18} color="#71717a" />
+          </View>
+        </Pressable>
+
         {/* Switches */}
         <View className="gap-3">
           <View className="flex-row items-center justify-between py-2">
-            <Text className="text-sm text-zinc-300">Titreme Efekti</Text>
+            <Text className="text-sm text-zinc-300">{t("settings.vibration")}</Text>
             <Switch
               value={user.vibration_enabled}
               onValueChange={(val) => void patch({ vibration_enabled: val })}
@@ -837,7 +1044,7 @@ export default function SettingsScreen() {
           </View>
 
           <View className="flex-row items-center justify-between py-2">
-            <Text className="text-sm text-zinc-300">Bildirimler</Text>
+            <Text className="text-sm text-zinc-300">{t("settings.notifications")}</Text>
             <Switch
               value={user.notifications_enabled}
               onValueChange={(val) => void patch({ notifications_enabled: val })}
@@ -846,23 +1053,167 @@ export default function SettingsScreen() {
           </View>
 
           <View className="flex-row items-center justify-between py-2">
-            <Text className="text-sm text-zinc-300">Beni Haritada Göster</Text>
+            <Text className="text-sm text-zinc-300">{t("settings.showOnMap")}</Text>
             <Switch
               value={user.show_on_map}
               onValueChange={(val) => void patch({ show_on_map: val })}
               trackColor={{ false: "#27272a", true: "#8b5cf6" }}
             />
           </View>
+
+          <View className="flex-row items-center justify-between py-2 border-t border-zinc-900 pt-3">
+            <View className="flex-1 pr-4">
+              <View className="flex-row items-center gap-1.5">
+                <CheckCheck size={15} color="#38bdf8" />
+                <Text className="text-sm font-semibold text-zinc-200">
+                  {t("settings.readReceipts")}
+                </Text>
+              </View>
+              <Text className="text-[11px] text-zinc-500 mt-0.5">
+                {t("settings.readReceiptsSub")}
+              </Text>
+            </View>
+            <Switch
+              value={user.read_receipts_enabled !== false}
+              onValueChange={(val) => void patch({ read_receipts_enabled: val })}
+              trackColor={{ false: "#27272a", true: "#38bdf8" }}
+            />
+          </View>
         </View>
 
-        {/* Logout */}
-        <Pressable
-          onPress={logout}
-          className="mt-4 h-14 items-center justify-center rounded-2xl bg-rose-500/10 border border-rose-500/20 active:bg-rose-500/20"
-        >
-          <Text className="text-base font-bold text-rose-400">Çıkış Yap</Text>
-        </Pressable>
+        {/* Konumu Güncelle & KVKK / Yasal */}
+        <View className="gap-3">
+          <Pressable
+            onPress={() => setLocationModalOpen(true)}
+            className="flex-row items-center justify-between rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4 active:bg-zinc-900"
+          >
+            <View className="flex-row items-center gap-3 flex-1 min-w-0 pr-2">
+              <View className="h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15">
+                <MapPin size={20} color="#34d399" />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text className="text-sm font-bold text-white">
+                  {lang === "tr" ? "Konumumu Güncelle (GPS)" : "Update My Location (GPS)"}
+                </Text>
+                <Text className="text-xs text-zinc-400 mt-0.5" numberOfLines={1}>
+                  {user.city || (lang === "tr" ? "Yaklaşık konum iznini yenile" : "Refresh approximate GPS")}
+                </Text>
+              </View>
+            </View>
+            <ChevronRight size={18} color="#71717a" />
+          </Pressable>
+
+          <Pressable
+            onPress={() => setLegalOpen(true)}
+            className="flex-row items-center justify-between rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4 active:bg-zinc-900"
+          >
+            <View className="flex-row items-center gap-3 flex-1 min-w-0 pr-2">
+              <View className="h-10 w-10 items-center justify-center rounded-xl bg-sky-500/15">
+                <FileText size={20} color="#38bdf8" />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text className="text-sm font-bold text-white">
+                  {lang === "tr" ? "KVKK, Gizlilik & Koşullar" : "Privacy, KVKK & Terms"}
+                </Text>
+                <Text className="text-xs text-zinc-400 mt-0.5" numberOfLines={1}>
+                  {lang === "tr"
+                    ? "Veri güvenliği hakların ve 18+ topluluk kuralları"
+                    : "Your data rights & 18+ community guidelines"}
+                </Text>
+              </View>
+            </View>
+            <ChevronRight size={18} color="#71717a" />
+          </Pressable>
+        </View>
+
+        {/* Logout & Hesap Silme (App Store / KVKK Zorunluluğu) */}
+        <View className="gap-3 mt-2">
+          <Pressable
+            onPress={logout}
+            className="h-14 items-center justify-center rounded-2xl bg-rose-500/10 border border-rose-500/20 active:bg-rose-500/20"
+          >
+            <Text className="text-base font-bold text-rose-400">{t("settings.logout")}</Text>
+          </Pressable>
+
+          {user.role !== "admin" ? (
+            <Pressable
+              onPress={() => setDeleteConfirmOpen(true)}
+              className="h-12 flex-row items-center justify-center gap-2 rounded-2xl border border-zinc-800 bg-zinc-950 active:bg-rose-950/30"
+            >
+              <Trash2 size={15} color="#71717a" />
+              <Text className="text-xs font-bold text-zinc-500">
+                {lang === "tr" ? "Hesabımı Kalıcı Sil" : "Delete My Account Permanently"}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          <View className="py-3 items-center">
+            <Text className="text-[11px] font-semibold text-zinc-600">Dambull v1.0.0</Text>
+          </View>
+        </View>
       </ScrollView>
+
+      {/* KVKK / Gizlilik / Koşullar Modalı */}
+      <LegalKvkkModal visible={legalOpen} onClose={() => setLegalOpen(false)} />
+
+      {/* Konum Güncelleme Modalı */}
+      <LocationPermissionModal
+        visible={locationModalOpen}
+        onClose={() => setLocationModalOpen(false)}
+        onLocationUpdated={({ lat, lng, city: newCity }, updated) => {
+          if (updated) setUser(updated);
+          if (newCity) setCity(newCity);
+          void apiPost("/api/location/ping", {
+            lat,
+            lng,
+            location_name: newCity || undefined,
+          }).catch(() => undefined);
+          showToast(
+            lang === "tr" ? "Konumun güncellendi! 📍" : "Location updated! 📍",
+            "success"
+          );
+        }}
+      />
+
+      {/* Kalıcı Hesap Silme Onay Modalı */}
+      <Modal
+        visible={deleteConfirmOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDeleteConfirmOpen(false)}
+      >
+        <View className="flex-1 bg-black/75 items-center justify-center p-5">
+          <View className="w-full max-w-sm rounded-3xl border border-rose-500/40 bg-zinc-950 p-6">
+            <Text className="text-lg font-black text-white">
+              {lang === "tr" ? "Hesabını Kalıcı Sil?" : "Delete Account Permanently?"}
+            </Text>
+            <Text className="text-xs text-zinc-400 mt-2 leading-5">
+              {lang === "tr"
+                ? "Bu işlem geri alınamaz. Profilin, tüm fotoğrafların, eşleşmelerin ve mesajların KVKK kapsamında kalıcı olarak silinecektir."
+                : "This cannot be undone. Your profile, all photos, matches, and messages will be permanently erased."}
+            </Text>
+            <View className="flex-row gap-3 mt-6">
+              <Pressable
+                onPress={() => setDeleteConfirmOpen(false)}
+                className="flex-1 h-12 items-center justify-center rounded-xl bg-zinc-900 border border-zinc-800"
+              >
+                <Text className="text-xs font-bold text-zinc-300">{t("common.cancel")}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void handlePermanentDeleteAccount()}
+                disabled={deletingAccount}
+                className="flex-1 h-12 items-center justify-center rounded-xl bg-rose-600"
+              >
+                {deletingAccount ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
+                ) : (
+                  <Text className="text-xs font-black text-white">{t("common.delete")}</Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* FULL-SCREEN MULTI-SELECT MODAL */}
       <Modal
@@ -890,8 +1241,8 @@ export default function SettingsScreen() {
                   <Text className="text-lg font-black text-white">{activeCategory.title}</Text>
                   <Text className="text-xs text-zinc-400">
                     {tempSelections.length > 0
-                      ? `${tempSelections.length} seçim yapıldı`
-                      : "Seçim yapın (Çoklu seçim yapılabilir)"}
+                      ? t("settings.selectedCount", { count: tempSelections.length })
+                      : t("settings.selectOptionsHint")}
                   </Text>
                 </View>
               </View>
@@ -901,7 +1252,7 @@ export default function SettingsScreen() {
                 className="px-4 py-2 rounded-full"
                 style={{ backgroundColor: "#FF007F" }}
               >
-                <Text className="text-xs font-bold text-white">Tamam</Text>
+                <Text className="text-xs font-bold text-white">{t("common.done")}</Text>
               </Pressable>
             </View>
 
@@ -913,7 +1264,7 @@ export default function SettingsScreen() {
                   <TextInput
                     value={modalSearch}
                     onChangeText={setModalSearch}
-                    placeholder="Seçeneklerde ara..."
+                    placeholder={t("settings.searchOptions")}
                     placeholderTextColor="#71717a"
                     className="flex-1 text-white text-sm"
                   />
@@ -965,7 +1316,7 @@ export default function SettingsScreen() {
                         fontSize: 14,
                       }}
                     >
-                      {opt}
+                      {translateProfileOption(opt, lang)}
                     </Text>
                   </Pressable>
                 );
@@ -973,7 +1324,7 @@ export default function SettingsScreen() {
 
               {filteredModalOptions.length === 0 && (
                 <View className="w-full py-16 items-center">
-                  <Text className="text-zinc-500 text-sm">Aramanızla eşleşen seçenek bulunamadı.</Text>
+                  <Text className="text-zinc-500 text-sm">{t("settings.noOptionMatch")}</Text>
                 </View>
               )}
             </ScrollView>
@@ -1000,8 +1351,8 @@ export default function SettingsScreen() {
               >
                 <Text className="text-base font-black text-white tracking-wide">
                   {tempSelections.length > 0
-                    ? `Kaydet (${tempSelections.length} Seçim)`
-                    : "Kaydet"}
+                    ? t("settings.saveWithCount", { count: tempSelections.length })
+                    : t("common.save")}
                 </Text>
               </Pressable>
             </View>
@@ -1009,12 +1360,18 @@ export default function SettingsScreen() {
         ) : null}
       </Modal>
 
-      {/* Photo Management Modal */}
+      {/* Photo Management Modal (Drag & Drop + Main Photo Sync) */}
       <PhotoManagerModal
         visible={photosOpen}
         user={user}
         onClose={() => setPhotosOpen(false)}
         onUpdate={setUser}
+      />
+
+      {/* App Language Modal */}
+      <LanguagePickerModal
+        visible={languageModalOpen}
+        onClose={() => setLanguageModalOpen(false)}
       />
 
       <Modal
@@ -1032,10 +1389,12 @@ export default function SettingsScreen() {
               <View>
                 <View className="mb-2 flex-row items-center gap-2">
                   <Ruler size={17} color="#ec4899" />
-                  <Text className="text-xs font-bold tracking-[1.5px] text-pink-400">BASICS</Text>
+                  <Text className="text-xs font-bold tracking-[1.5px] text-pink-400">
+                    {t("settings.basicsBadge")}
+                  </Text>
                 </View>
-                <Text className="text-2xl font-extrabold text-white">Boy</Text>
-                <Text className="mt-1 text-sm text-zinc-400">Boyunu paylaş</Text>
+                <Text className="text-2xl font-extrabold text-white">{t("settings.heightTitle")}</Text>
+                <Text className="mt-1 text-sm text-zinc-400">{t("settings.heightSub")}</Text>
               </View>
               <Pressable
                 accessibilityLabel="Boy seçimini kapat"
@@ -1091,15 +1450,15 @@ export default function SettingsScreen() {
                     <Smile size={18} color="#ffffff" />
                   )}
                   <Text className="text-xs font-black tracking-[1.5px] text-pink-400">
-                    LIVE VIBE
+                    {t("settings.liveVibeBadge")}
                   </Text>
                 </View>
                 <Text className="text-2xl font-extrabold text-white">
                   {liveVibeSheet === "looking_for"
-                    ? "Burada ne arıyorsun"
+                    ? t("settings.lookingForPrompt")
                     : liveVibeSheet === "languages"
-                      ? "Dilinizi seçiniz"
-                      : "Bugün modun nasıl"}
+                      ? t("settings.selectLanguagesPrompt")
+                      : t("settings.moodPrompt")}
                 </Text>
                 {liveVibeSheet === "languages" ? (
                   <Text className="mt-1 text-sm font-semibold text-zinc-500">
@@ -1137,7 +1496,7 @@ export default function SettingsScreen() {
                         }`}
                       >
                         <Text className="text-center text-sm font-semibold text-white">
-                          {option}
+                          {translateProfileOption(option, lang)}
                         </Text>
                       </Pressable>
                     );
@@ -1152,7 +1511,8 @@ export default function SettingsScreen() {
                 >
                   <View className="flex-row flex-wrap gap-2.5">
                     {LANGUAGES_OPTIONS.map((language) => {
-                      const [flag, ...nameParts] = language.split(" ");
+                      const translated = translateProfileOption(language, lang);
+                      const [flag, ...nameParts] = translated.split(" ");
                       const isSelected = draftLanguages.includes(language);
                       return (
                         <Pressable
@@ -1184,7 +1544,7 @@ export default function SettingsScreen() {
                   {savingVibe ? (
                     <ActivityIndicator color="#ffffff" />
                   ) : (
-                    <Text className="font-bold text-white">Kaydet</Text>
+                    <Text className="font-bold text-white">{t("common.save")}</Text>
                   )}
                 </Pressable>
               </>
@@ -1213,7 +1573,7 @@ export default function SettingsScreen() {
                           numberOfLines={2}
                           className="min-h-9 text-center text-[11px] font-semibold leading-4 text-zinc-200"
                         >
-                          {mood.label}
+                          {translateProfileOption(value, lang).replace(/^[^\s]+\s*/, "")}
                         </Text>
                         <Text style={{ fontSize: 36, lineHeight: 44 }}>{mood.emoji}</Text>
                       </Pressable>
@@ -1239,8 +1599,8 @@ export default function SettingsScreen() {
           >
             <View className="flex-row items-center justify-between pb-4">
               <View>
-                <Text className="text-lg font-bold text-white">Cinsiyetim</Text>
-                <Text className="text-xs text-zinc-500 mt-1">Profilinizde görünecek</Text>
+                <Text className="text-lg font-bold text-white">{t("gender.title")}</Text>
+                <Text className="text-xs text-zinc-500 mt-1">{t("settings.genderShownHint")}</Text>
               </View>
               <Pressable
                 onPress={() => setGenderOpen(false)}
@@ -1250,8 +1610,8 @@ export default function SettingsScreen() {
               </Pressable>
             </View>
             {([
-              { label: "Kadın", value: "female" },
-              { label: "Erkek", value: "male" },
+              { label: t("gender.female"), value: "female" },
+              { label: t("gender.male"), value: "male" },
             ] as const).map((option) => (
               <Pressable
                 key={option.value}
@@ -1281,7 +1641,7 @@ export default function SettingsScreen() {
 
 function PreferenceRange({
   label,
-  valueLabel,
+  formatValue,
   values,
   min,
   max,
@@ -1290,7 +1650,7 @@ function PreferenceRange({
   onCommit,
 }: {
   label: string;
-  valueLabel: string;
+  formatValue: (values: number[]) => string;
   values: number[];
   min: number;
   max: number;
@@ -1298,11 +1658,18 @@ function PreferenceRange({
   snapPoints?: number[];
   onCommit: (values: number[]) => void;
 }) {
+  const [liveValues, setLiveValues] = useState(values);
+
+  useEffect(() => {
+    setLiveValues(values);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [values.join(",")]);
+
   return (
     <View className="gap-1.5">
       <View className="flex-row items-center justify-between">
         <Text className="text-sm font-semibold text-zinc-400">{label}</Text>
-        <Text className="text-sm font-bold text-pink-300">{valueLabel}</Text>
+        <Text className="text-sm font-bold text-pink-300">{formatValue(liveValues)}</Text>
       </View>
       <DraggableSlider
         values={values}
@@ -1310,6 +1677,7 @@ function PreferenceRange({
         max={max}
         labels={labels}
         snapPoints={snapPoints}
+        onDraftChange={setLiveValues}
         onCommit={onCommit}
       />
     </View>
@@ -1322,6 +1690,7 @@ function DraggableSlider({
   max,
   labels = [],
   snapPoints,
+  onDraftChange,
   onCommit,
 }: {
   values: number[];
@@ -1329,6 +1698,7 @@ function DraggableSlider({
   max: number;
   labels?: string[];
   snapPoints?: number[];
+  onDraftChange?: (values: number[]) => void;
   onCommit: (values: number[]) => void;
 }) {
   const [draftValues, setDraftValues] = useState(values);
@@ -1336,8 +1706,9 @@ function DraggableSlider({
   const widthRef = useRef(0);
   const valuesRef = useRef(values);
   const activeThumbRef = useRef(0);
-  const configRef = useRef({ min, max, snapPoints, onCommit });
-  configRef.current = { min, max, snapPoints, onCommit };
+  const grantXRef = useRef(0);
+  const configRef = useRef({ min, max, snapPoints, onDraftChange, onCommit });
+  configRef.current = { min, max, snapPoints, onDraftChange, onCommit };
   valuesRef.current = draftValues;
 
   useEffect(() => {
@@ -1384,18 +1755,23 @@ function DraggableSlider({
     nextValues[activeThumbRef.current] = nextValue;
     valuesRef.current = nextValues;
     setDraftValues(nextValues);
+    configRef.current.onDraftChange?.(nextValues);
   };
 
   const responder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
+      onStartShouldSetPanResponderCapture: () => true,
       onMoveShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponderCapture: () => true,
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (event) => {
         const currentValues = valuesRef.current;
         const { min: lowerBound, max: upperBound, snapPoints: stops } = configRef.current;
         const usableWidth = Math.max(widthRef.current - 28, 1);
-        const x = Math.max(0, Math.min(1, (event.nativeEvent.locationX - 14) / usableWidth));
+        const startX = event.nativeEvent.locationX;
+        grantXRef.current = startX;
+        const x = Math.max(0, Math.min(1, (startX - 14) / usableWidth));
         const touchedValue =
           stops?.length
             ? stops[Math.round(x * (stops.length - 1))]
@@ -1405,9 +1781,11 @@ function DraggableSlider({
           Math.abs(currentValues[0] - touchedValue) <= Math.abs(currentValues[1] - touchedValue)
             ? 0
             : 1;
-        updateFromX(event.nativeEvent.locationX);
+        updateFromX(startX);
       },
-      onPanResponderMove: (event) => updateFromX(event.nativeEvent.locationX),
+      onPanResponderMove: (_event, gestureState) => {
+        updateFromX(grantXRef.current + gestureState.dx);
+      },
       onPanResponderRelease: () => configRef.current.onCommit(valuesRef.current),
       onPanResponderTerminate: () => configRef.current.onCommit(valuesRef.current),
     })
@@ -1507,172 +1885,5 @@ function DraggableSlider({
         </View>
       ) : null}
     </View>
-  );
-}
-
-function PhotoManagerModal({
-  visible,
-  user,
-  onClose,
-  onUpdate,
-}: {
-
-  visible: boolean;
-  user: SessionUser;
-  onClose: () => void;
-  onUpdate: (u: SessionUser) => void;
-}) {
-  const [photos, setPhotos] = useState<UserPhoto[]>([]);
-  const insets = useSafeAreaInsets();
-  const { width: windowWidth } = useWindowDimensions();
-  const [loading, setLoading] = useState(false);
-  const gridWidth = Math.min(windowWidth - 40, 460);
-  const gap = 10;
-  const cell = (gridWidth - gap * 2) / 3;
-
-  const loadPhotos = async () => {
-    try {
-      const phs = await apiGet<UserPhoto[]>(`/api/users/${user.id}/photos`);
-      setPhotos(phs);
-    } catch (error) {
-      Alert.alert(
-        "Hata",
-        error instanceof Error ? error.message : "Fotoğraflar yüklenemedi."
-      );
-    }
-  };
-
-  useEffect(() => {
-    if (visible) void loadPhotos();
-  }, [visible, user.id]);
-
-  const uploadPhotoSlot = async (slotIdx: number, existingId?: string) => {
-    setLoading(true);
-    try {
-      const uploaded = await pickAndUploadPhoto();
-      if (!uploaded) return;
-
-      if (slotIdx === 0) {
-        const next = await apiPatch<SessionUser>("/api/users/me", {
-          avatar_url: uploaded.url,
-        });
-        onUpdate(next);
-      }
-
-      if (existingId) {
-        await apiDelete(`/api/users/me/photos/${existingId}`);
-      }
-      await apiPost("/api/users/me/photos", {
-        url: uploaded.url,
-        public_id: uploaded.public_id,
-        order_index: slotIdx,
-      });
-      void loadPhotos();
-      const me = await apiGet<SessionUser>("/api/auth/me");
-      onUpdate(me);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Fotoğraf yüklenemedi.";
-      Alert.alert("Hata", message.includes("izin") ? message : "Fotoğraf yüklenemedi. Tekrar dene.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const slots = Array.from({ length: 9 }).map((_, i) => {
-    const p = photos.find((ph) => ph.order_index === i);
-    if (i === 0) return { url: p?.url || user.avatar_url, isMain: true, id: p?.id };
-    return { url: p?.url, isMain: false, id: p?.id };
-  });
-
-  const renderSlot = (index: number, width: number, height: number, isMain = false) => {
-    const slot = slots[index];
-    if (!slot) return null;
-    return (
-      <Pressable
-        key={index}
-        disabled={loading}
-        onPress={() => void uploadPhotoSlot(index, slot.id)}
-        style={{ width, height }}
-        className="relative overflow-hidden rounded-[18px] border border-zinc-800 bg-[#050507]"
-      >
-        {slot.url ? (
-          <Image source={{ uri: slot.url }} className="h-full w-full" resizeMode="cover" />
-        ) : (
-          <View className="flex-1 items-center justify-center">
-            <Plus size={26} color="#ffffff" />
-            {!isMain ? (
-              <Text className="mt-1 text-[10px] font-semibold text-zinc-500">
-                Fotoğraf ekle
-              </Text>
-            ) : null}
-          </View>
-        )}
-        {isMain ? (
-          <View className="absolute left-0 right-0 top-3 items-center">
-            <View className="rounded-full bg-black/65 px-3 py-1.5">
-              <Text className="text-xs font-bold text-white">Ana fotoğraf</Text>
-            </View>
-          </View>
-        ) : null}
-        <View className="absolute bottom-2 right-2 h-9 w-9 items-center justify-center rounded-full bg-black/75">
-          <Camera size={16} color="#ffffff" />
-          <View className="absolute -right-0.5 -top-0.5 h-4 w-4 items-center justify-center rounded-full bg-pink-500">
-            <Plus size={10} color="#ffffff" strokeWidth={3} />
-          </View>
-        </View>
-      </Pressable>
-    );
-  };
-
-  return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View className="flex-1 justify-end bg-black/70">
-        <View
-          style={{ height: "88%", paddingBottom: Math.max(insets.bottom, 16) + 12 }}
-          className="rounded-t-3xl border-t border-zinc-800 bg-zinc-950 px-5 pt-5"
-        >
-          <View className="flex-row items-center justify-between">
-            <View className="flex-row items-center gap-2">
-              <Camera size={16} color="#ec4899" />
-              <Text className="text-xs font-bold tracking-[1.5px] text-pink-400">PROFILE</Text>
-            </View>
-            <Pressable
-              accessibilityLabel="Fotoğrafları kapat"
-              onPress={onClose}
-              className="h-9 w-9 items-center justify-center rounded-full bg-zinc-900"
-            >
-              <ChevronDown size={19} color="#ffffff" />
-            </Pressable>
-          </View>
-          <Text className="mt-4 text-2xl font-extrabold text-white">Profil fotoğrafları</Text>
-          <Text className="mt-1 text-sm leading-5 text-zinc-400">
-            Diğerlerinin gerçek seni görmesi için bir profil fotoğrafı yükle.
-          </Text>
-
-          <ScrollView
-            contentContainerStyle={{ alignItems: "center", paddingTop: 18, paddingBottom: 24 }}
-            showsVerticalScrollIndicator={false}
-          >
-            {loading ? (
-              <View className="absolute z-10 h-full w-full items-center justify-center bg-black/30">
-                <ActivityIndicator size="large" color="#ec4899" />
-              </View>
-            ) : null}
-            <View style={{ width: gridWidth, gap }}>
-              <View style={{ flexDirection: "row", gap }}>
-                {renderSlot(0, cell * 2 + gap, cell * 2 + gap, true)}
-                <View style={{ gap }}>
-                  {renderSlot(1, cell, cell)}
-                  {renderSlot(2, cell, cell)}
-                </View>
-              </View>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap }}>
-                {slots.slice(3).map((_, offset) => renderSlot(offset + 3, cell, cell))}
-              </View>
-            </View>
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
   );
 }

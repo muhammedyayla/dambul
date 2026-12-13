@@ -1,33 +1,38 @@
 import { useEffect } from "react";
-import { View, Text, ActivityIndicator } from "react-native";
+import { Platform } from "react-native";
 import { useRouter } from "expo-router";
 import { apiFetch } from "../src/api";
 import { getToken } from "../src/auth";
+import { useUser } from "../src/context/UserContext";
+import { useI18n } from "../src/i18n";
+import { BrandedLoader } from "../src/components/BrandedLoader";
 import { profileComplete, type SessionUser } from "../src/types";
 
 export default function IndexScreen() {
   const router = useRouter();
+  const { setUser } = useUser();
+  const { t } = useI18n();
 
   useEffect(() => {
     let cancelled = false;
 
     async function checkAuth() {
       try {
-        // Check if we have a stored token first
         const token = await getToken();
-        if (!token) {
-          // No token stored, go to login
+        // Native'de token yoksa doğrudan login; Web'de session cookie de olabilir
+        if (!token && Platform.OS !== "web") {
           if (!cancelled) router.replace("/login");
           return;
         }
 
         const res = await apiFetch("/api/auth/me");
         if (cancelled) return;
-        if (res.status === 401 || !res.ok) {
+        if (res.status === 401 || res.status === 403 || !res.ok) {
           router.replace("/login");
           return;
         }
         const u = (await res.json()) as SessionUser;
+        setUser(u);
         if (!profileComplete(u)) {
           router.replace("/onboarding");
         } else if (!u.gender?.trim()) {
@@ -47,12 +52,7 @@ export default function IndexScreen() {
     return () => {
       cancelled = true;
     };
-  }, [router]);
+  }, [router, setUser]);
 
-  return (
-    <View className="flex-1 items-center justify-center bg-zinc-950">
-      <Text className="text-4xl font-black text-white tracking-wider mb-4">Dambul</Text>
-      <ActivityIndicator size="large" color="#8b5cf6" />
-    </View>
-  );
+  return <BrandedLoader label={t("common.appName")} subtitle={t("index.loading")} size={92} />;
 }

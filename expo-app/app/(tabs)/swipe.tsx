@@ -3,97 +3,148 @@ import {
   View,
   Text,
   Pressable,
-  ActivityIndicator,
   Animated,
   PanResponder,
   Dimensions,
+  Image,
+  Platform,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Heart, X, Flame } from "lucide-react-native";
-import { apiGet, apiPost } from "../../src/api";
+import { useRouter, useFocusEffect } from "expo-router";
+import { Heart, X, Sparkles, History, SlidersHorizontal, RotateCcw } from "lucide-react-native";
+import { apiGet, apiPatch, apiPost } from "../../src/api";
+import { useUser } from "../../src/context/UserContext";
+import { useI18n } from "../../src/i18n";
+import { optimizeImageUrl } from "../../src/lib/imageUrl";
 import { ProfileDetailView, ProfileDetailUser } from "../../src/components/ProfileDetailView";
+import { ProfileCardSkeleton } from "../../src/components/Skeleton";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const SWIPE_THRESHOLD = 110;
+const USE_NATIVE_DRIVER = Platform.OS !== "web";
 
 export default function SwipeScreen() {
+  const router = useRouter();
+  const { user, showToast } = useUser();
+  const { t } = useI18n();
   const [stack, setStack] = useState<ProfileDetailUser[]>([]);
+  const [lastSwiped, setLastSwiped] = useState<ProfileDetailUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<"like" | "pass" | null>(null);
 
-  // Keep a synchronous ref to current stack to avoid stale closures
   const stackRef = useRef<ProfileDetailUser[]>([]);
   stackRef.current = stack;
 
-  // Animation values for physical swipe gesture
   const pan = useRef(new Animated.ValueXY()).current;
   const isSwiping = useRef(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const prefSignature = `${user?.pref_gender ?? ""}|${user?.pref_age_min ?? ""}|${user?.pref_age_max ?? ""}|${user?.pref_distance_km ?? ""}|${user?.pref_height_min ?? ""}|${user?.pref_height_max ?? ""}`;
+  const lastPrefSigRef = useRef<string>("");
+
+  const load = useCallback(async (showSpinner = true) => {
+    if (showSpinner) setLoading(true);
     try {
       const list = await apiGet<ProfileDetailUser[]>("/api/users/swipe");
       setStack(list);
     } catch {
       /* ignore */
     } finally {
-      setLoading(false);
+      if (showSpinner) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    lastPrefSigRef.current = prefSignature;
+    void load(true);
+  }, [load, prefSignature]);
+
+  // Geçmiş Kararlarım veya Ayarlar'dan dönünce sessizce tazele
+  useFocusEffect(
+    useCallback(() => {
+      if (lastPrefSigRef.current !== prefSignature) {
+        lastPrefSigRef.current = prefSignature;
+        void load(true);
+      } else if (stackRef.current.length === 0) {
+        void load(false);
+      }
+    }, [load, prefSignature])
+  );
+
+  // Sıradaki 2 kartın kapak fotoğraflarını + mevcut kartın 2. fotoğrafını arka planda ön-yükle
+  useEffect(() => {
+    const urlsToPrefetch: string[] = [];
+    const currSecond = stack[0]?.photos?.[1];
+    if (currSecond) {
+      const opt = optimizeImageUrl(currSecond, "detail");
+      if (opt) urlsToPrefetch.push(opt);
+    }
+    for (const nextUser of stack.slice(1, 3)) {
+      const rawUrl = nextUser.photos?.[0] || nextUser.first_photo || nextUser.avatar_url;
+      const opt = optimizeImageUrl(rawUrl, "detail");
+      if (opt) urlsToPrefetch.push(opt);
+    }
+    for (const u of urlsToPrefetch) {
+      Image.prefetch(u).catch(() => undefined);
+    }
+  }, [stack]);
 
   const current = stack[0];
 
-  // Core dismissal function with state advance and full screen animation
   const handleSwipe = (type: "pass" | "like") => {
     if (isSwiping.current || stackRef.current.length === 0) return;
     const targetUser = stackRef.current[0];
     if (!targetUser) return;
 
     isSwiping.current = true;
-
-    // Show full-screen feedback
     setFeedback(type);
-    setTimeout(() => {
-      setFeedback(null);
-    }, 600);
+    setTimeout(() => setFeedback(null), 500);
 
-    const toX = type === "like" ? SCREEN_WIDTH + 200 : -SCREEN_WIDTH - 200;
+    const toX = type === "like" ? SCREEN_WIDTH + 180 : -SCREEN_WIDTH - 180;
 
     Animated.timing(pan, {
       toValue: { x: toX, y: 0 },
-      duration: 220,
-      useNativeDriver: false,
+      duration: 180,
+      useNativeDriver: USE_NATIVE_DRIVER,
     }).start(() => {
-      // Synchronously pop top user so next card shows immediately
+      setLastSwiped(targetUser);
       setStack((prev) => prev.slice(1));
       pan.setValue({ x: 0, y: 0 });
       isSwiping.current = false;
 
-      // Background persist to database
-      void apiPost("/api/likes", {
+      void apiPost<{ matched?: boolean; thread_id?: string | null }>("/api/likes", {
         to_user: targetUser.id,
-        type: type === "like" ? "like" : "pass",
-      });
+        type,
+      })
+        .then((res) => {
+          if (type === "like" && res?.matched) {
+            showToast(t("swipe.newMatch", { name: targetUser.name }), "success");
+          }
+        })
+        .catch(() => undefined);
     });
   };
 
-  // PanResponder for physical drag gesture
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_, gestureState) => {
-        return (
+        const handleFreeUndo = () => {
+    if (!lastSwiped || isSwiping.current) return;
+    const restored = lastSwiped;
+    setLastSwiped(null);
+    setStack((prev) => [restored, ...prev.filter((u) => u.id !== restored.id)]);
+    showToast(`${restored.name} ↩️`, "info");
+    void apiPatch(`/api/decisions/${restored.id}`, { type: "reset" }).catch(() => undefined);
+  };
+
+  return (
           Math.abs(gestureState.dx) > Math.abs(gestureState.dy) &&
-          Math.abs(gestureState.dx) > 12 &&
+          Math.abs(gestureState.dx) > 14 &&
           !isSwiping.current
         );
       },
       onPanResponderMove: Animated.event([null, { dx: pan.x, dy: pan.y }], {
-        useNativeDriver: false,
+        useNativeDriver: USE_NATIVE_DRIVER,
       }),
       onPanResponderRelease: (_, gestureState) => {
         if (gestureState.dx > SWIPE_THRESHOLD) {
@@ -103,18 +154,17 @@ export default function SwipeScreen() {
         } else {
           Animated.spring(pan, {
             toValue: { x: 0, y: 0 },
-            friction: 5,
-            useNativeDriver: false,
+            friction: 6,
+            useNativeDriver: USE_NATIVE_DRIVER,
           }).start();
         }
       },
     })
   ).current;
 
-  // Rotation and badge opacities based on drag
   const rotate = pan.x.interpolate({
     inputRange: [-SCREEN_WIDTH / 2, 0, SCREEN_WIDTH / 2],
-    outputRange: ["-10deg", "0deg", "10deg"],
+    outputRange: ["-9deg", "0deg", "9deg"],
     extrapolate: "clamp",
   });
 
@@ -130,91 +180,120 @@ export default function SwipeScreen() {
     extrapolate: "clamp",
   });
 
+  const handleFreeUndo = () => {
+    if (!lastSwiped || isSwiping.current) return;
+    const restored = lastSwiped;
+    setLastSwiped(null);
+    setStack((prev) => [restored, ...prev.filter((u) => u.id !== restored.id)]);
+    showToast(`${restored.name} ↩️`, "info");
+    void apiPatch(`/api/decisions/${restored.id}`, { type: "reset" }).catch(() => undefined);
+  };
+
   return (
     <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: "#09090b" }}>
       {/* Header */}
-      <View className="flex-row items-center justify-between px-5 pt-2 pb-3">
+      <View className="flex-row items-center justify-between px-4 pt-2 pb-3">
         <View className="flex-row items-center gap-2">
-          <Text className="text-2xl font-black tracking-tight text-white">Dambull</Text>
+          <Text className="text-2xl font-black tracking-tight text-white">
+            {t("common.appName")}
+          </Text>
           <View className="rounded-full bg-violet-500/20 px-2.5 py-0.5 border border-violet-500/40">
-            <Text className="text-[10px] font-bold text-violet-300">KEŞFET</Text>
+            <Text className="text-[10px] font-bold text-violet-300">{t("swipe.discover")}</Text>
           </View>
+        </View>
+
+        <View className="flex-row items-center gap-2">
+          <Pressable
+            onPress={() => router.push("/decisions" as any)}
+            className="flex-row items-center gap-1.5 h-9 px-3 rounded-full border border-zinc-800 bg-zinc-900 active:bg-zinc-800"
+          >
+            <History size={15} color="#c4b5fd" />
+            <Text className="text-[11px] font-bold text-zinc-200">{t("decisions.title")}</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => router.push("/settings" as any)}
+            className="h-9 w-9 items-center justify-center rounded-full border border-zinc-800 bg-zinc-900 active:bg-zinc-800"
+          >
+            <SlidersHorizontal size={15} color="#a1a1aa" />
+          </Pressable>
         </View>
       </View>
 
-      {/* Main Content Area */}
+      {/* Main Content */}
       <View className="flex-1 px-3 pb-24">
         {loading ? (
-          <View key="state-loading" className="flex-1 items-center justify-center">
-            <ActivityIndicator size="large" color="#FF007F" />
-            <Text className="text-xs text-zinc-500 mt-2 font-medium">Profiller yükleniyor...</Text>
-          </View>
+          <ProfileCardSkeleton />
         ) : !current ? (
-          <View key="state-empty" className="flex-1 items-center justify-center">
-            <Text className="text-zinc-400 text-base font-semibold">Yakınında yeni profil kalmadı</Text>
-            <Text className="text-zinc-600 text-xs mt-1 text-center max-w-xs">
-              Daha önce oylamadığın profil kalmadı. Mesafe filtreni genişletebilir veya daha sonra tekrar kontrol edebilirsin.
+          <View key="state-empty" className="flex-1 items-center justify-center px-6">
+            <View className="h-16 w-16 rounded-full bg-zinc-900 border border-zinc-800 items-center justify-center mb-4">
+              <Sparkles size={28} color="#FF007F" />
+            </View>
+            <Text className="text-white text-lg font-black text-center">
+              {t("swipe.emptyTitle")}
             </Text>
-            <Pressable
-              onPress={() => void load()}
-              className="mt-4 rounded-xl bg-violet-600 px-6 py-2.5 active:bg-violet-700"
-              style={{ elevation: 4 }}
-            >
-              <Text className="text-xs font-bold text-white">Yenile</Text>
-            </Pressable>
+            <Text className="text-zinc-500 text-xs mt-2 text-center max-w-xs leading-5">
+              {t("swipe.emptySub")}
+            </Text>
+            <View className="flex-row gap-3 mt-5">
+              <Pressable
+                onPress={() => void load(true)}
+                className="rounded-2xl bg-[#FF007F] px-6 py-3 active:opacity-90"
+              >
+                <Text className="text-xs font-black text-white">{t("swipe.refresh")}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => router.push("/decisions" as any)}
+                className="rounded-2xl border border-zinc-800 bg-zinc-900 px-5 py-3 active:bg-zinc-800"
+              >
+                <Text className="text-xs font-bold text-zinc-200">{t("decisions.title")}</Text>
+              </Pressable>
+            </View>
           </View>
         ) : (
           <Animated.View
             {...panResponder.panHandlers}
-            style={[
-              {
-                flex: 1,
-                transform: [{ translateX: pan.x }, { translateY: pan.y }, { rotate }],
-              },
-            ]}
+            style={{
+              flex: 1,
+              transform: [{ translateX: pan.x }, { translateY: pan.y }, { rotate }],
+            }}
           >
-            <View
-              className="flex-1 overflow-hidden rounded-3xl border border-zinc-800/80 bg-zinc-950"
-              style={{ elevation: 8 }}
-            >
-              {/* SWIPE OVERLAY BADGES */}
-              {/* LIKE BADGE */}
+            <View className="flex-1 overflow-hidden rounded-3xl border border-zinc-800/80 bg-zinc-950">
               <Animated.View
+                pointerEvents="none"
                 style={{
                   opacity: likeOpacity,
                   position: "absolute",
-                  top: 35,
-                  left: 30,
+                  top: 32,
+                  left: 26,
                   zIndex: 100,
-                  transform: [{ rotate: "-18deg" }],
+                  transform: [{ rotate: "-16deg" }],
                 }}
               >
-                <View className="rounded-2xl border-4 border-emerald-400 bg-black/60 px-5 py-2">
+                <View className="rounded-2xl border-4 border-emerald-400 bg-black/65 px-5 py-2">
                   <Text className="text-3xl font-black text-emerald-400 tracking-wider">
-                    BEĞEN
+                    {t("swipe.like")}
                   </Text>
                 </View>
               </Animated.View>
 
-              {/* NOPE (PASS) BADGE */}
               <Animated.View
+                pointerEvents="none"
                 style={{
                   opacity: passOpacity,
                   position: "absolute",
-                  top: 35,
-                  right: 30,
+                  top: 32,
+                  right: 26,
                   zIndex: 100,
-                  transform: [{ rotate: "18deg" }],
+                  transform: [{ rotate: "16deg" }],
                 }}
               >
-                <View className="rounded-2xl border-4 border-rose-500 bg-black/60 px-5 py-2">
+                <View className="rounded-2xl border-4 border-rose-500 bg-black/65 px-5 py-2">
                   <Text className="text-3xl font-black text-rose-500 tracking-wider">
-                    PAS
+                    {t("swipe.pass")}
                   </Text>
                 </View>
               </Animated.View>
 
-              {/* HINGE-STYLE PROFILE DETAIL (SHARED COMPONENT) */}
               <ProfileDetailView
                 user={current}
                 onBlockSuccess={() => setStack((prev) => prev.filter((u) => u.id !== current.id))}
@@ -225,72 +304,59 @@ export default function SwipeScreen() {
         )}
       </View>
 
-      {/* SADECE 2 SABİT ETKİLEŞİM BUTONU: Çarpı (Pass) ve Kalp (Like) */}
       {current ? (
-        <View className="absolute bottom-5 left-0 right-0 flex-row items-center justify-center gap-8 px-6">
-          {/* 1. Çarpı (Pass) */}
+        <View className="absolute bottom-5 left-0 right-0 flex-row items-center justify-center gap-6 px-6">
           <Pressable
             onPress={() => handleSwipe("pass")}
-            className="h-16 w-16 items-center justify-center rounded-full border-2 border-rose-500/50 bg-zinc-900/95 active:scale-90"
-            style={{ elevation: 8, shadowColor: "#f43f5e", shadowOpacity: 0.4, shadowRadius: 8 }}
+            className="h-15 w-15 items-center justify-center rounded-full border-2 border-rose-500/60 bg-zinc-900/95 active:scale-90"
           >
-            <X size={30} color="#f43f5e" strokeWidth={2.5} />
+            <X size={28} color="#f43f5e" strokeWidth={2.5} />
           </Pressable>
 
-          {/* 2. Kalp (Like) */}
+          {/* Ücretsiz Geri Al (Free Undo — rakiplerde paralı, Dambull'da herkes için ücretsiz!) */}
+          <Pressable
+            onPress={handleFreeUndo}
+            disabled={!lastSwiped}
+            className={`h-12 w-12 items-center justify-center rounded-full border active:scale-90 ${
+              lastSwiped
+                ? "border-amber-400/70 bg-amber-950/50"
+                : "border-zinc-800 bg-zinc-900/70 opacity-45"
+            }`}
+          >
+            <RotateCcw size={20} color={lastSwiped ? "#fcd34d" : "#71717a"} strokeWidth={2.4} />
+          </Pressable>
+
           <Pressable
             onPress={() => handleSwipe("like")}
-            className="h-16 w-16 items-center justify-center rounded-full active:scale-90"
+            className="h-15 w-15 items-center justify-center rounded-full active:scale-90"
             style={{
               backgroundColor: "#FF007F",
-              elevation: 10,
               borderWidth: 2,
-              borderColor: "rgba(255, 255, 255, 0.4)",
-              shadowColor: "#FF007F",
-              shadowOffset: { width: 0, height: 4 },
-              shadowOpacity: 0.7,
-              shadowRadius: 12,
+              borderColor: "rgba(255, 255, 255, 0.35)",
             }}
           >
-            <Heart size={30} color="#ffffff" fill="#ffffff" />
+            <Heart size={28} color="#ffffff" fill="#ffffff" />
           </Pressable>
         </View>
       ) : null}
 
-      {/* TAM EKRAN FEEDBACK ANİMASYONU (LIKE / PASS) */}
       {feedback && (
         <View
           pointerEvents="none"
-          className="absolute inset-0 z-50 items-center justify-center bg-black/40"
+          className="absolute inset-0 z-50 items-center justify-center bg-black/35"
         >
           {feedback === "like" ? (
-            <View
-              className="items-center justify-center rounded-3xl p-8 border-2 border-[#FF007F] bg-zinc-950/90 shadow-2xl"
-              style={{
-                elevation: 20,
-                shadowColor: "#FF007F",
-                shadowRadius: 30,
-                shadowOpacity: 0.9,
-              }}
-            >
-              <Heart size={70} color="#FF007F" fill="#FF007F" />
-              <Text className="text-2xl font-black text-white mt-3 tracking-widest">
-                BEĞENDİN!
+            <View className="items-center justify-center rounded-3xl p-7 border-2 border-[#FF007F] bg-zinc-950/95">
+              <Heart size={60} color="#FF007F" fill="#FF007F" />
+              <Text className="text-xl font-black text-white mt-2 tracking-widest">
+                {t("swipe.liked")}
               </Text>
             </View>
           ) : (
-            <View
-              className="items-center justify-center rounded-3xl p-8 border-2 border-rose-500 bg-zinc-950/90 shadow-2xl"
-              style={{
-                elevation: 20,
-                shadowColor: "#f43f5e",
-                shadowRadius: 30,
-                shadowOpacity: 0.9,
-              }}
-            >
-              <X size={70} color="#f43f5e" strokeWidth={3} />
-              <Text className="text-2xl font-black text-white mt-3 tracking-widest">
-                PAS GEÇTİN
+            <View className="items-center justify-center rounded-3xl p-7 border-2 border-rose-500 bg-zinc-950/95">
+              <X size={60} color="#f43f5e" strokeWidth={3} />
+              <Text className="text-xl font-black text-white mt-2 tracking-widest">
+                {t("swipe.passed")}
               </Text>
             </View>
           )}

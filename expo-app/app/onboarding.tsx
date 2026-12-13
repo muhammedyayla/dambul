@@ -17,6 +17,7 @@ import { apiPatch, apiPost } from "../src/api";
 import { uploadImageAsset } from "../src/upload";
 import type { ImagePickerAsset } from "expo-image-picker";
 import { PersonalitySliders } from "../src/components/PersonalitySliders";
+import { useI18n } from "../src/i18n";
 
 function ageToBirthDate(age: number): string {
   const d = new Date();
@@ -29,6 +30,7 @@ function ageToBirthDate(age: number): string {
 
 export default function OnboardingScreen() {
   const router = useRouter();
+  const { t } = useI18n();
   const [name, setName] = useState("");
   const [city, setCity] = useState("İstanbul");
   const [age, setAge] = useState(25);
@@ -54,7 +56,7 @@ export default function OnboardingScreen() {
   const pickImage = async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert("İzin Gerekli", "Fotoğraf seçebilmek için galeri izni gereklidir.");
+      Alert.alert(t("onboarding.permissionTitle"), t("onboarding.permissionGallery"));
       return;
     }
     const res = await ImagePicker.launchImageLibraryAsync({
@@ -74,19 +76,19 @@ export default function OnboardingScreen() {
   const handleSubmit = async () => {
     setErrorMsg(null);
     if (!imageUri) {
-      setErrorMsg("Lütfen bir profil fotoğrafı yükleyin.");
+      setErrorMsg(t("onboarding.photoRequired"));
       return;
     }
     if (!name.trim()) {
-      setErrorMsg("İsim alanı zorunludur.");
+      setErrorMsg(t("onboarding.nameRequired"));
       return;
     }
     if (!city.trim()) {
-      setErrorMsg("Lütfen şehrinizi belirtin.");
+      setErrorMsg(t("onboarding.cityRequired"));
       return;
     }
     if (!gender) {
-      setErrorMsg("Devam etmek için cinsiyetinizi seçin.");
+      setErrorMsg(t("onboarding.genderRequired"));
       return;
     }
 
@@ -96,7 +98,7 @@ export default function OnboardingScreen() {
         ? await uploadImageAsset(pickedAsset)
         : null;
       if (!uploaded?.url) {
-        throw new Error("Fotoğraf yükleme başarısız oldu.");
+        throw new Error(t("onboarding.uploadFailed"));
       }
       const avatar_url = uploaded.url;
 
@@ -123,7 +125,7 @@ export default function OnboardingScreen() {
 
       router.replace("/(tabs)/map");
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : "Kayıt sırasında bir hata oluştu.");
+      setErrorMsg(e instanceof Error ? e.message : t("onboarding.saveError"));
     } finally {
       setLoading(false);
     }
@@ -135,9 +137,9 @@ export default function OnboardingScreen() {
         contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 60, paddingTop: 16 }}
         keyboardShouldPersistTaps="handled"
       >
-        <Text className="text-2xl font-black text-white">Profilini Tamamla</Text>
+        <Text className="text-2xl font-black text-white">{t("onboarding.title")}</Text>
         <Text className="text-xs text-zinc-400 mt-1 mb-6">
-          Diğer kullanıcılarla eşleşmek için profilini oluştur.
+          {t("onboarding.subtitle")}
         </Text>
 
         {/* Photo Selection */}
@@ -151,7 +153,9 @@ export default function OnboardingScreen() {
             ) : (
               <View className="items-center">
                 <Camera size={32} color="#8b5cf6" />
-                <Text className="mt-2 text-xs font-semibold text-violet-400">Fotoğraf Ekle</Text>
+                <Text className="mt-2 text-xs font-semibold text-violet-400">
+                  {t("onboarding.addPhoto")}
+                </Text>
               </View>
             )}
           </Pressable>
@@ -159,11 +163,13 @@ export default function OnboardingScreen() {
 
         {/* Name */}
         <View className="mb-5">
-          <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">İsim</Text>
+          <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">
+            {t("onboarding.name")}
+          </Text>
           <TextInput
             value={name}
             onChangeText={setName}
-            placeholder="Adınızı girin"
+            placeholder={t("onboarding.namePlaceholder")}
             placeholderTextColor="#71717a"
             className="h-13 rounded-2xl border border-zinc-800 bg-zinc-900 px-4 text-base text-white"
           />
@@ -171,11 +177,13 @@ export default function OnboardingScreen() {
 
         {/* City */}
         <View className="mb-5">
-          <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">Şehir</Text>
+          <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">
+            {t("onboarding.city")}
+          </Text>
           <TextInput
             value={city}
             onChangeText={setCity}
-            placeholder="Örn: İstanbul, Ankara..."
+            placeholder={t("onboarding.cityPlaceholder")}
             placeholderTextColor="#71717a"
             className="h-13 rounded-2xl border border-zinc-800 bg-zinc-900 px-4 text-base text-white"
           />
@@ -183,12 +191,12 @@ export default function OnboardingScreen() {
 
         <View className="mb-5">
           <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">
-            Cinsiyetim <Text className="text-rose-400">*</Text>
+            {t("gender.title")} <Text className="text-rose-400">*</Text>
           </Text>
           <View className="flex-row gap-2">
             {([
-              { label: "Kadın", value: "female" },
-              { label: "Erkek", value: "male" },
+              { label: t("gender.female"), value: "female" },
+              { label: t("gender.male"), value: "male" },
             ] as const).map((item) => (
               <Pressable
                 key={item.value}
@@ -214,7 +222,9 @@ export default function OnboardingScreen() {
         {/* Age Stepper */}
         <View className="mb-5">
           <View className="flex-row justify-between items-center mb-2">
-            <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400">Yaş</Text>
+            <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+              {t("onboarding.age")}
+            </Text>
             <Text className="text-sm font-bold text-violet-400">{age}</Text>
           </View>
           <View className="flex-row items-center gap-3">
@@ -225,7 +235,9 @@ export default function OnboardingScreen() {
               <Text className="text-xl font-bold text-white">-</Text>
             </Pressable>
             <View className="flex-1 h-12 items-center justify-center rounded-xl bg-zinc-900/60">
-              <Text className="text-base font-semibold text-white">{age} yaşında</Text>
+              <Text className="text-base font-semibold text-white">
+                {t("common.yearsOld", { age })}
+              </Text>
             </View>
             <Pressable
               onPress={() => setAge((prev) => Math.min(100, prev + 1))}
@@ -239,7 +251,9 @@ export default function OnboardingScreen() {
         {/* Height Stepper */}
         <View className="mb-5">
           <View className="flex-row justify-between items-center mb-2">
-            <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400">Boy</Text>
+            <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+              {t("onboarding.height")}
+            </Text>
             <Text className="text-sm font-bold text-violet-400">{heightCm} cm</Text>
           </View>
           <View className="flex-row items-center gap-3">
@@ -264,14 +278,14 @@ export default function OnboardingScreen() {
         {/* Gender Preference */}
         <View className="mb-5">
           <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">
-            İlgilendiğim Cinsiyet
+            {t("onboarding.interestedIn")}
           </Text>
           <View className="flex-row gap-2">
             {(
               [
-                { label: "Kadınlar", value: "female" },
-                { label: "Erkekler", value: "male" },
-                { label: "Herkes", value: "everyone" },
+                { label: t("settings.women"), value: "female" },
+                { label: t("settings.men"), value: "male" },
+                { label: t("settings.everyone"), value: "everyone" },
               ] as const
             ).map((item) => (
               <Pressable
@@ -298,12 +312,12 @@ export default function OnboardingScreen() {
         {/* Bio */}
         <View className="mb-6">
           <Text className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">
-            Hakkında
+            {t("onboarding.bio")}
           </Text>
           <TextInput
             value={bio}
             onChangeText={setBio}
-            placeholder="Kendinden kısaca bahset..."
+            placeholder={t("onboarding.bioPlaceholder")}
             placeholderTextColor="#71717a"
             multiline
             numberOfLines={3}
@@ -314,7 +328,9 @@ export default function OnboardingScreen() {
 
         {/* Personality Sliders */}
         <View className="mb-6">
-          <Text className="text-sm font-bold text-violet-400 mb-3">Kişilik Ölçeği</Text>
+          <Text className="text-sm font-bold text-violet-400 mb-3">
+            {t("onboarding.personality")}
+          </Text>
           <PersonalitySliders
             values={personality}
             onChange={(key, val) => setPersonality((p) => ({ ...p, [key]: val }))}
@@ -334,7 +350,7 @@ export default function OnboardingScreen() {
           {loading ? (
             <ActivityIndicator color="#ffffff" />
           ) : (
-            <Text className="text-base font-bold text-white">Devam Et</Text>
+            <Text className="text-base font-bold text-white">{t("gender.continue")}</Text>
           )}
         </Pressable>
       </ScrollView>

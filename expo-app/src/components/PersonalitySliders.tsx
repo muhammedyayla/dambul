@@ -1,6 +1,7 @@
 import React from "react";
 import { View, Text, Pressable } from "react-native";
 import type { PersonalityKey } from "../types";
+import { useI18n } from "../i18n";
 
 /** 0–19 çubuk indeksi → DB’de 0–100 */
 export function barsToDb(b: number): number {
@@ -25,25 +26,56 @@ type PersonalitySlidersProps = {
 };
 
 export function PersonalitySliders({ values, onChange }: PersonalitySlidersProps) {
+  const { t } = useI18n();
   const traits = [
-    { key: "personality_humor", label: "Mizahın", left: "Alaycı", right: "Pozitif" },
-    { key: "personality_energy", label: "Enerji", left: "İçe dönük", right: "Dışa dönük" },
-    { key: "personality_lifestyle", label: "Yaşam tarzın", left: "Güvenli", right: "Maceracı" },
-    { key: "personality_first_step", label: "İlk adım", left: "Ben atarım", right: "Beklerim" },
-    { key: "personality_love_language", label: "Aşk dilin", left: "Kelime", right: "Dokunma" },
-    { key: "personality_weekend", label: "Hafta sonu", left: "Evde chill", right: "Macera" },
+    {
+      key: "personality_humor",
+      label: t("slider.humor"),
+      left: t("slider.humorLeft"),
+      right: t("slider.humorRight"),
+    },
+    {
+      key: "personality_energy",
+      label: t("slider.energy"),
+      left: t("slider.energyLeft"),
+      right: t("slider.energyRight"),
+    },
+    {
+      key: "personality_lifestyle",
+      label: t("slider.lifestyle"),
+      left: t("slider.lifestyleLeft"),
+      right: t("slider.lifestyleRight"),
+    },
+    {
+      key: "personality_first_step",
+      label: t("slider.firstStep"),
+      left: t("slider.firstStepLeft"),
+      right: t("slider.firstStepRight"),
+    },
+    {
+      key: "personality_love_language",
+      label: t("slider.loveLanguage"),
+      left: t("slider.loveLanguageLeft"),
+      right: t("slider.loveLanguageRight"),
+    },
+    {
+      key: "personality_weekend",
+      label: t("slider.weekend"),
+      left: t("slider.weekendLeft"),
+      right: t("slider.weekendRight"),
+    },
   ] as const;
 
   return (
     <View className="gap-y-4">
-      {traits.map((t) => (
+      {traits.map((trait) => (
         <BarScale20
-          key={t.key}
-          label={t.label}
-          left={t.left}
-          right={t.right}
-          value={dbToBars(values[t.key] ?? 50)}
-          onChange={(v) => onChange(t.key, barsToDb(v))}
+          key={trait.key}
+          label={trait.label}
+          left={trait.left}
+          right={trait.right}
+          value={dbToBars(values[trait.key] ?? 50)}
+          onChange={(v) => onChange(trait.key, barsToDb(v))}
         />
       ))}
     </View>
@@ -65,10 +97,16 @@ function BarScale20({
 }) {
   return (
     <View className="my-1">
-      <View className="flex-row justify-between mb-1.5">
-        <Text className="text-xs text-zinc-500">{left}</Text>
-        <Text className="text-xs font-semibold text-zinc-300">{label}</Text>
-        <Text className="text-xs text-zinc-500">{right}</Text>
+      <View className="flex-row justify-between items-center mb-1.5 gap-2">
+        <Text className="text-[11px] text-zinc-500 flex-shrink" numberOfLines={1}>
+          {left}
+        </Text>
+        <Text className="text-xs font-semibold text-zinc-200" numberOfLines={1}>
+          {label}
+        </Text>
+        <Text className="text-[11px] text-zinc-500 flex-shrink text-right" numberOfLines={1}>
+          {right}
+        </Text>
       </View>
       <View className="flex-row items-center gap-[2px]">
         {Array.from({ length: 20 }, (_, i) => (

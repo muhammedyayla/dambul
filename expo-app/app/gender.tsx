@@ -4,9 +4,11 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Check } from "lucide-react-native";
 import { apiPatch } from "../src/api";
+import { useI18n } from "../src/i18n";
 
 export default function GenderScreen() {
   const router = useRouter();
+  const { t } = useI18n();
   const [gender, setGender] = useState<"female" | "male" | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,15 +30,15 @@ export default function GenderScreen() {
   return (
     <SafeAreaView className="flex-1 justify-center bg-zinc-950 px-6">
       <View className="w-full max-w-sm self-center">
-        <Text className="text-3xl font-black text-white">Cinsiyetim</Text>
+        <Text className="text-3xl font-black text-white">{t("gender.title")}</Text>
         <Text className="mt-2 text-sm leading-6 text-zinc-400">
-          Profilinizi kullanmaya devam etmek için cinsiyetinizi seçin.
+          {t("gender.subtitle")}
         </Text>
 
         <View className="mt-8 gap-3">
           {([
-            { label: "Kadın", value: "female" },
-            { label: "Erkek", value: "male" },
+            { label: t("gender.female"), value: "female" },
+            { label: t("gender.male"), value: "male" },
           ] as const).map((option) => (
             <Pressable
               key={option.value}
@@ -71,7 +73,7 @@ export default function GenderScreen() {
           {saving ? (
             <ActivityIndicator color="#ffffff" />
           ) : (
-            <Text className="text-base font-bold text-white">Devam Et</Text>
+            <Text className="text-base font-bold text-white">{t("gender.continue")}</Text>
           )}
         </Pressable>
       </View>
