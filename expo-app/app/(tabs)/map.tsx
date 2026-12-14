@@ -13,7 +13,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   MapPin,
   Search,
@@ -53,9 +53,11 @@ import { EmojiChatModal } from "../../src/components/EmojiChatModal";
 import { LocationPermissionModal } from "../../src/components/LocationPermissionModal";
 import { ProfileDetailView, type ProfileDetailUser } from "../../src/components/ProfileDetailView";
 import { ProfileCardSkeleton } from "../../src/components/Skeleton";
+import { ProfileCompletionBanner } from "../../src/components/ProfileCompletionBanner";
 import type {
   DestinationPin,
   DiscoveryMapHandle,
+  MapCrossing,
   MapUser,
   MapVibe,
 } from "../../src/components/DiscoveryMap.types";
@@ -304,6 +306,61 @@ export default function MapScreen() {
   const [selectedProfile, setSelectedProfile] = useState<ProfileDetailUser | null>(null);
   const [loadingProfileModal, setLoadingProfileModal] = useState(false);
 
+  // Kesişen Yollar ("✕" ikonları haritada)
+  const routeParams = useLocalSearchParams<{
+    focusLat?: string;
+    focusLng?: string;
+    focusCrossingId?: string;
+  }>();
+  const [crossings, setCrossings] = useState<MapCrossing[]>([]);
+  const [selectedCrossing, setSelectedCrossing] = useState<MapCrossing | null>(null);
+  const [openingCrossingChat, setOpeningCrossingChat] = useState(false);
+
+  const loadCrossings = useCallback(async () => {
+    try {
+      const list = await apiGet<MapCrossing[]>("/api/crossings");
+      setCrossings(Array.isArray(list) ? list : []);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    const fLat = Number(routeParams.focusLat);
+    const fLng = Number(routeParams.focusLng);
+    if (Number.isFinite(fLat) && Number.isFinite(fLng)) {
+      setViewMode("map");
+      setTimeout(() => {
+        mapRef.current?.flyTo(fLat, fLng, { zoom: 14.5 });
+      }, 250);
+    }
+    if (routeParams.focusCrossingId && crossings.length > 0) {
+      const found = crossings.find((c) => c.id === routeParams.focusCrossingId);
+      if (found) setSelectedCrossing(found);
+    }
+  }, [routeParams.focusLat, routeParams.focusLng, routeParams.focusCrossingId, crossings]);
+
+  const handleCrossingChat = useCallback(
+    async (c: MapCrossing) => {
+      if (openingCrossingChat) return;
+      setOpeningCrossingChat(true);
+      try {
+        const res = await apiPost<{ thread_id: string }>("/api/chat/threads", {
+          other_user_id: c.user.id,
+        });
+        if (res.thread_id) {
+          setSelectedCrossing(null);
+          router.push(`/chat/${res.thread_id}` as any);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : t("common.error"), "error");
+      } finally {
+        setOpeningCrossingChat(false);
+      }
+    },
+    [openingCrossingChat, router, showToast, t]
+  );
+
   const gridColumns = screenWidth >= 960 ? 4 : screenWidth >= 600 ? 3 : 2;
   const gridItemWidth = Math.max(
     130,
@@ -374,6 +431,7 @@ export default function MapScreen() {
         latitudeDelta: delta,
         longitudeDelta: delta,
       });
+      void loadCrossings();
 
       // İlk girişte kullanıcıya nazikçe konum izni sor (App Store / Play Store uyumlu)
       try {
@@ -815,10 +873,12 @@ export default function MapScreen() {
           initialZoom={initialZoom}
           users={users}
           vibes={vibePosts}
+          crossings={crossings}
           destinationMarker={destinationMarker}
           pickedSpot={pickedSpot}
           onUserPress={handleUserPress}
           onVibePress={handleVibePinPress}
+          onCrossingPress={(c) => setSelectedCrossing(c)}
           onBoundsChange={fetchViewportData}
           onMapPress={handleMapTap}
         />
@@ -951,6 +1011,10 @@ export default function MapScreen() {
                 )}
               </Pressable>
             </View>
+          </View>
+
+          <View className="mt-2.5">
+            <ProfileCompletionBanner user={user} compact />
           </View>
         </SafeAreaView>
       )}
@@ -1484,7 +1548,7 @@ export default function MapScreen() {
                 <Pressable
                   onPress={handleCreateVibe}
                   disabled={submittingVibe || !vibeLocation.trim()}
-                  className={`h-13 items-center justify-center rounded-2xl ${
+                  className={`h-12 items-center justify-center rounded-2xl ${
                     vibeLocation.trim()
                       ? "bg-emerald-600 active:bg-emerald-700"
                       : "bg-zinc-800 opacity-60"
@@ -1704,6 +1768,150 @@ export default function MapScreen() {
             </View>
           )}
         </SafeAreaView>
+      </Modal>
+
+      {/* Kesişen Yollar ("✕") Harita Detay Modalı */}
+      <Modal
+        visible={Boolean(selectedCrossing)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSelectedCrossing(null)}
+      >
+        <Pressable
+          onPress={() => setSelectedCrossing(null)}
+          className="flex-1 justify-end bg-black/65"
+        >
+          <Pressable
+            onPress={(e) => e.stopPropagation()}
+            style={{ paddingBottom: Math.max(insets.bottom, 18) }}
+            className="rounded-t-3xl border-t border-pink-500/40 bg-zinc-950 px-5 pt-4 gap-4"
+          >
+            {selectedCrossing ? (
+              <>
+                <View className="w-10 h-1 rounded-full bg-zinc-700 self-center mb-1" />
+
+                <View className="flex-row items-center justify-between">
+                  <View className="flex-row items-center gap-2">
+                    <View className="h-8 w-8 rounded-xl bg-pink-600 items-center justify-center">
+                      <X size={17} color="#ffffff" strokeWidth={3.2} />
+                    </View>
+                    <View>
+                      <Text className="text-xs font-black uppercase tracking-wider text-pink-400">
+                        Yolunuz {selectedCrossing.crossing_count} kez kesişti!
+                      </Text>
+                      <Text className="text-[11px] text-zinc-400">
+                        {formatRelativeTime(selectedCrossing.last_crossed_at, lang)}
+                      </Text>
+                    </View>
+                  </View>
+                  <Pressable
+                    onPress={() => setSelectedCrossing(null)}
+                    className="h-8 w-8 rounded-full bg-zinc-900 items-center justify-center"
+                  >
+                    <X size={16} color="#a1a1aa" />
+                  </Pressable>
+                </View>
+
+                {/* Kişi Özeti */}
+                <Pressable
+                  onPress={() => {
+                    const uid = selectedCrossing.user.id;
+                    setSelectedCrossing(null);
+                    handleUserPress(uid);
+                  }}
+                  className="flex-row items-center gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/80 p-3"
+                >
+                  {selectedCrossing.user.avatar_url ? (
+                    <Image
+                      source={{ uri: optimizeImageUrl(selectedCrossing.user.avatar_url, "avatar") || selectedCrossing.user.avatar_url }}
+                      className="h-14 w-14 rounded-2xl bg-zinc-800"
+                    />
+                  ) : (
+                    <View className="h-14 w-14 rounded-2xl bg-zinc-800 items-center justify-center">
+                      <Text className="text-lg font-black text-white">
+                        {selectedCrossing.user.name.slice(0, 1)}
+                      </Text>
+                    </View>
+                  )}
+                  <View className="flex-1 min-w-0">
+                    <View className="flex-row items-center gap-1.5">
+                      <Text className="text-base font-black text-white" numberOfLines={1}>
+                        {selectedCrossing.user.name}
+                        {selectedCrossing.user.age ? `, ${selectedCrossing.user.age}` : ""}
+                      </Text>
+                      {selectedCrossing.user.is_verified ? (
+                        <BadgeCheck size={15} color="#38bdf8" />
+                      ) : null}
+                    </View>
+                    <Text className="text-xs font-bold text-pink-300 mt-0.5">
+                      📍 Yolumuz tam{" "}
+                      {selectedCrossing.last_location_name || selectedCrossing.user.city || "bu mahalle"} civarında kesişti!
+                    </Text>
+                  </View>
+                  <ChevronRight size={18} color="#71717a" />
+                </Pressable>
+
+                {/* Kesişilen Noktalar Listesi */}
+                {selectedCrossing.spots && selectedCrossing.spots.length > 0 ? (
+                  <View className="gap-1.5">
+                    <Text className="text-[11px] font-black uppercase tracking-wider text-zinc-400">
+                      Kesişim Noktaları
+                    </Text>
+                    {selectedCrossing.spots.slice(0, 3).map((sp, i) => (
+                      <View
+                        key={`${sp.place}-${sp.at}-${i}`}
+                        className="flex-row items-center justify-between rounded-xl bg-zinc-900/70 border border-zinc-800 px-3 py-2"
+                      >
+                        <View className="flex-row items-center gap-2 flex-1 min-w-0 pr-2">
+                          <MapPin size={12} color="#f472b6" />
+                          <Text className="text-xs font-semibold text-zinc-200" numberOfLines={1}>
+                            {sp.place}
+                          </Text>
+                          {sp.distance_m ? (
+                            <Text className="text-[10px] font-bold text-amber-300">
+                              ~{sp.distance_m < 1000 ? `${sp.distance_m}m` : `${(sp.distance_m / 1000).toFixed(1)}km`}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <Text className="text-[10px] text-zinc-500">
+                          {formatRelativeTime(sp.at, lang)}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+
+                {/* Aksiyonlar: Profili Gör & Direkt Mesaj Yaz */}
+                <View className="flex-row gap-2.5 pt-1">
+                  <Pressable
+                    onPress={() => {
+                      const uid = selectedCrossing.user.id;
+                      setSelectedCrossing(null);
+                      handleUserPress(uid);
+                    }}
+                    className="flex-1 h-12 rounded-2xl border border-zinc-700 bg-zinc-900 items-center justify-center active:bg-zinc-800"
+                  >
+                    <Text className="text-xs font-black text-white">Profili Gör</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void handleCrossingChat(selectedCrossing)}
+                    disabled={openingCrossingChat}
+                    className="flex-[1.5] h-12 flex-row items-center justify-center gap-2 rounded-2xl bg-[#FF007F] active:opacity-90"
+                  >
+                    {openingCrossingChat ? (
+                      <ActivityIndicator color="#ffffff" size="small" />
+                    ) : (
+                      <>
+                        <MessageCircle size={17} color="#ffffff" />
+                        <Text className="text-sm font-black text-white">Mesaj Yaz</Text>
+                      </>
+                    )}
+                  </Pressable>
+                </View>
+              </>
+            ) : null}
+          </Pressable>
+        </Pressable>
       </Modal>
     </View>
   );

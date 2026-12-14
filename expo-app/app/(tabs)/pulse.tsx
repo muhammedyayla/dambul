@@ -20,11 +20,13 @@ import {
   MessageCircle,
   BadgeCheck,
   MapPin,
+  ShieldCheck,
 } from "lucide-react-native";
 import { apiGet, apiPost } from "../../src/api";
 import { useUser } from "../../src/context/UserContext";
 import { useI18n } from "../../src/i18n";
 import { optimizeImageUrl } from "../../src/lib/imageUrl";
+import { ProfileCompletionBanner } from "../../src/components/ProfileCompletionBanner";
 
 type PulseSummary = {
   crossingsPeople: number;
@@ -142,8 +144,8 @@ export default function PulseHubScreen() {
     <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: "#09090b" }}>
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 36, gap: 16 }}>
         {/* Header */}
-        <View className="flex-row items-center justify-between">
-          <View>
+        <View className="flex-row items-center justify-between gap-2">
+          <View className="flex-1 min-w-0">
             <View className="flex-row items-center gap-2">
               <Sparkles size={20} color="#FF007F" />
               <Text className="text-2xl font-black text-white">
@@ -156,7 +158,19 @@ export default function PulseHubScreen() {
                 : "Beyond endless swiping — real-life crossings, music & mystery matches"}
             </Text>
           </View>
+          {user?.role === "admin" ? (
+            <Pressable
+              onPress={() => router.push("/admin" as any)}
+              className="flex-row items-center gap-1.5 rounded-full border border-violet-400/70 bg-violet-950/90 px-3 py-2 active:bg-violet-900"
+            >
+              <ShieldCheck size={15} color="#c4b5fd" />
+              <Text className="text-xs font-black text-violet-100">Admin</Text>
+            </Pressable>
+          ) : null}
         </View>
+
+        {/* Profilini Tamamla Banner */}
+        <ProfileCompletionBanner user={user} />
 
         {/* 1) GÜNLÜK KAZI KAZAN HERO KARTI */}
         <Pressable

@@ -147,7 +147,7 @@ export function LocationPermissionModal({ visible, onClose, onLocationUpdated }:
           <Pressable
             onPress={() => void handleAllow()}
             disabled={requesting}
-            className="h-13 items-center justify-center rounded-2xl bg-[#FF007F] active:opacity-90"
+            className="h-12 items-center justify-center rounded-2xl bg-[#FF007F] active:opacity-90"
           >
             {requesting ? (
               <ActivityIndicator color="#ffffff" />

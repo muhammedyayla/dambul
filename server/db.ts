@@ -385,6 +385,16 @@ export async function initSchema(): Promise<void> {
     `CREATE INDEX IF NOT EXISTS idx_path_crossings_b ON path_crossings(user_b, last_crossed_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_daily_scratches_user ON daily_scratches(user_id, scratch_date DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_blind_vibe_prompt ON blind_vibe_answers(prompt_key, updated_at DESC)`,
+    // Gerçek Spotify Web API (OAuth + Şu An Dinlenen + Son Dinlenenler + Top Sanatçılar)
+    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_id TEXT`,
+    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_display_name TEXT`,
+    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_access_token TEXT`,
+    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_refresh_token TEXT`,
+    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_token_expires_at TIMESTAMPTZ`,
+    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_now_playing JSONB`,
+    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_recent_tracks JSONB DEFAULT '[]'::jsonb`,
+    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_top_artists JSONB DEFAULT '[]'::jsonb`,
+    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_synced_at TIMESTAMPTZ`,
   ];
 
   for (const sql of migrations) {
@@ -487,27 +497,78 @@ async function backfillUniqueFeatureSeeds(): Promise<void> {
     );
     if (!dummies.rows.length) return;
 
-    // 1. Spotify & Müzik profilleri
+    // 1. Spotify & Müzik profilleri (Now Playing + Son Dinlenenler + Top Sanatçılar)
     const missingMusic = await pool.query(
       `SELECT u.id
        FROM users u
        LEFT JOIN user_profiles p ON p.user_id = u.id
        WHERE (u.is_dummy = TRUE OR u.google_id LIKE 'seed_user_%')
-         AND (p.favorite_song IS NULL OR p.music_genres IS NULL)
+         AND (p.favorite_song IS NULL OR p.music_genres IS NULL OR p.spotify_now_playing IS NULL)
        LIMIT 60`
     );
     for (let i = 0; i < missingMusic.rows.length; i++) {
       const uid = missingMusic.rows[i].id;
       const sample = SAMPLE_MUSIC_PROFILES[i % SAMPLE_MUSIC_PROFILES.length];
+      const alt1 = SAMPLE_MUSIC_PROFILES[(i + 1) % SAMPLE_MUSIC_PROFILES.length];
+      const alt2 = SAMPLE_MUSIC_PROFILES[(i + 3) % SAMPLE_MUSIC_PROFILES.length];
+      const trackName = sample.song.includes(" - ") ? sample.song.split(" - ").slice(1).join(" - ") : sample.song;
+      const nowPlaying = {
+        track: trackName,
+        artist: sample.artist,
+        isPlaying: i % 2 === 0,
+        playedAt: new Date(Date.now() - (i % 5) * 12 * 60 * 1000).toISOString(),
+      };
+      const recentTracks = [
+        {
+          track: trackName,
+          artist: sample.artist,
+          playedAt: new Date(Date.now() - 8 * 60 * 1000).toISOString(),
+        },
+        {
+          track: alt1.song.includes(" - ") ? alt1.song.split(" - ").slice(1).join(" - ") : alt1.song,
+          artist: alt1.artist,
+          playedAt: new Date(Date.now() - 34 * 60 * 1000).toISOString(),
+        },
+        {
+          track: alt2.song.includes(" - ") ? alt2.song.split(" - ").slice(1).join(" - ") : alt2.song,
+          artist: alt2.artist,
+          playedAt: new Date(Date.now() - 78 * 60 * 1000).toISOString(),
+        },
+      ];
+      const topArtists = [
+        { name: sample.artist, genres: sample.genres },
+        { name: alt1.artist, genres: alt1.genres },
+        { name: alt2.artist, genres: alt2.genres },
+      ];
       await pool.query(
-        `INSERT INTO user_profiles (user_id, spotify_username, favorite_song, favorite_artist, music_genres)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO user_profiles (
+           user_id, spotify_username, favorite_song, favorite_artist, music_genres,
+           spotify_now_playing, spotify_recent_tracks, spotify_top_artists, spotify_synced_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, NOW())
          ON CONFLICT (user_id) DO UPDATE
          SET spotify_username = COALESCE(user_profiles.spotify_username, EXCLUDED.spotify_username),
              favorite_song = COALESCE(user_profiles.favorite_song, EXCLUDED.favorite_song),
              favorite_artist = COALESCE(user_profiles.favorite_artist, EXCLUDED.favorite_artist),
-             music_genres = COALESCE(user_profiles.music_genres, EXCLUDED.music_genres)`,
-        [uid, sample.spotify, sample.song, sample.artist, sample.genres]
+             music_genres = COALESCE(user_profiles.music_genres, EXCLUDED.music_genres),
+             spotify_now_playing = COALESCE(user_profiles.spotify_now_playing, EXCLUDED.spotify_now_playing),
+             spotify_recent_tracks = CASE
+               WHEN user_profiles.spotify_recent_tracks IS NULL OR jsonb_array_length(user_profiles.spotify_recent_tracks) = 0
+               THEN EXCLUDED.spotify_recent_tracks ELSE user_profiles.spotify_recent_tracks END,
+             spotify_top_artists = CASE
+               WHEN user_profiles.spotify_top_artists IS NULL OR jsonb_array_length(user_profiles.spotify_top_artists) = 0
+               THEN EXCLUDED.spotify_top_artists ELSE user_profiles.spotify_top_artists END,
+             spotify_synced_at = COALESCE(user_profiles.spotify_synced_at, NOW())`,
+        [
+          uid,
+          sample.spotify,
+          sample.song,
+          sample.artist,
+          sample.genres,
+          JSON.stringify(nowPlaying),
+          JSON.stringify(recentTracks),
+          JSON.stringify(topArtists),
+        ]
       );
     }
 

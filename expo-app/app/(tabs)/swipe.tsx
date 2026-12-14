@@ -308,7 +308,8 @@ export default function SwipeScreen() {
         <View className="absolute bottom-5 left-0 right-0 flex-row items-center justify-center gap-6 px-6">
           <Pressable
             onPress={() => handleSwipe("pass")}
-            className="h-15 w-15 items-center justify-center rounded-full border-2 border-rose-500/60 bg-zinc-900/95 active:scale-90"
+            style={{ width: 60, height: 60 }}
+            className="items-center justify-center rounded-full border-2 border-rose-500/60 bg-zinc-900/95 active:scale-90"
           >
             <X size={28} color="#f43f5e" strokeWidth={2.5} />
           </Pressable>
@@ -328,8 +329,10 @@ export default function SwipeScreen() {
 
           <Pressable
             onPress={() => handleSwipe("like")}
-            className="h-15 w-15 items-center justify-center rounded-full active:scale-90"
+            className="items-center justify-center rounded-full active:scale-90"
             style={{
+              width: 60,
+              height: 60,
               backgroundColor: "#FF007F",
               borderWidth: 2,
               borderColor: "rgba(255, 255, 255, 0.35)",

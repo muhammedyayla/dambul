@@ -322,7 +322,7 @@ export default function VibeFeedScreen() {
               <Pressable
                 onPress={createPost}
                 disabled={posting || !title.trim()}
-                className={`h-13 items-center justify-center rounded-2xl ${
+                className={`h-12 items-center justify-center rounded-2xl ${
                   title.trim() ? "bg-[#FF007F] active:opacity-90" : "bg-zinc-800 opacity-60"
                 }`}
               >

@@ -49,6 +49,10 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
         tableCountsRes,
         topGenresRes,
         topHotspotsRes,
+        demographicsAgg,
+        ageBucketsRes,
+        topLookingForRes,
+        topZodiacsRes,
       ] = await Promise.all([
         pool.query(`
           SELECT
@@ -193,6 +197,49 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
           ORDER BY count DESC
           LIMIT 8
         `),
+        pool.query(`
+          SELECT
+            ROUND(AVG(EXTRACT(YEAR FROM AGE(CURRENT_DATE, birth_date)))::numeric, 1)::float AS avg_age,
+            MIN(EXTRACT(YEAR FROM AGE(CURRENT_DATE, birth_date)))::int AS min_age,
+            MAX(EXTRACT(YEAR FROM AGE(CURRENT_DATE, birth_date)))::int AS max_age,
+            ROUND(AVG(height) FILTER (WHERE height BETWEEN 120 AND 230)::numeric, 1)::float AS avg_height,
+            COUNT(*) FILTER (WHERE COALESCE(TRIM(bio), '') != '')::int AS bio_count
+          FROM users
+          WHERE is_banned = FALSE AND role != 'admin'
+        `),
+        pool.query(`
+          SELECT
+            CASE
+              WHEN age_y < 25 THEN '18-24'
+              WHEN age_y <= 30 THEN '25-30'
+              WHEN age_y <= 40 THEN '31-40'
+              ELSE '41+'
+            END AS bucket,
+            COUNT(*)::int AS count
+          FROM (
+            SELECT EXTRACT(YEAR FROM AGE(CURRENT_DATE, birth_date))::int AS age_y
+            FROM users
+            WHERE is_banned = FALSE AND role != 'admin' AND birth_date IS NOT NULL
+          ) sub
+          GROUP BY bucket
+          ORDER BY bucket ASC
+        `),
+        pool.query(`
+          SELECT looking_for AS label, COUNT(*)::int AS count
+          FROM user_profiles
+          WHERE COALESCE(TRIM(looking_for), '') != ''
+          GROUP BY looking_for
+          ORDER BY count DESC
+          LIMIT 6
+        `),
+        pool.query(`
+          SELECT zodiac_sign AS label, COUNT(*)::int AS count
+          FROM user_profiles
+          WHERE COALESCE(TRIM(zodiac_sign), '') != ''
+          GROUP BY zodiac_sign
+          ORDER BY count DESC
+          LIMIT 6
+        `),
       ]);
       const dbLatencyMs = Date.now() - dbStart;
 
@@ -260,6 +307,16 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
         tableCounts: tableCountsRes.rows[0] || {},
         topGenres: topGenresRes.rows,
         topHotspots: topHotspotsRes.rows,
+        demographics: {
+          avgAge: demographicsAgg.rows[0]?.avg_age ?? null,
+          minAge: demographicsAgg.rows[0]?.min_age ?? null,
+          maxAge: demographicsAgg.rows[0]?.max_age ?? null,
+          avgHeight: demographicsAgg.rows[0]?.avg_height ?? null,
+          bioCount: demographicsAgg.rows[0]?.bio_count ?? 0,
+          ageDistribution: ageBucketsRes.rows,
+          topLookingFor: topLookingForRes.rows,
+          topZodiacs: topZodiacsRes.rows,
+        },
         genderSplit: {
           female: gen.female || 0,
           male: gen.male || 0,
@@ -718,6 +775,98 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
     } catch (e) {
       console.error("[admin/settings PATCH] hata:", e);
       res.status(500).json({ error: "Ayarlar kaydedilemedi." });
+    }
+  });
+
+  // Kullanıcı Mesajlaşmaları (Şifresiz Sohbet İzleme & Arama — Moderasyon)
+  router.get("/messages", requireAdmin, async (req, res) => {
+    try {
+      const search = String(req.query.search || "").trim();
+      const params: unknown[] = [];
+      let searchWhere = "";
+      if (search) {
+        params.push(`%${search}%`);
+        searchWhere = `
+          WHERE (
+            ua.name ILIKE $1 OR ua.email ILIKE $1
+            OR ub.name ILIKE $1 OR ub.email ILIKE $1
+            OR EXISTS (SELECT 1 FROM messages ms WHERE ms.thread_id = ct.id AND ms.body ILIKE $1)
+          )
+        `;
+      }
+
+      const r = await pool.query(
+        `SELECT ct.id, ct.created_at,
+                ua.id AS user_a_id, ua.name AS user_a_name, ua.email AS user_a_email, ua.avatar_url AS user_a_avatar, ua.city AS user_a_city,
+                ub.id AS user_b_id, ub.name AS user_b_name, ub.email AS user_b_email, ub.avatar_url AS user_b_avatar, ub.city AS user_b_city,
+                (SELECT COUNT(*)::int FROM messages m WHERE m.thread_id = ct.id) AS message_count,
+                lm.body AS last_message,
+                lm.created_at AS last_message_at
+         FROM chat_threads ct
+         JOIN users ua ON ua.id = ct.user_a
+         JOIN users ub ON ub.id = ct.user_b
+         LEFT JOIN LATERAL (
+           SELECT body, created_at FROM messages WHERE thread_id = ct.id ORDER BY created_at DESC LIMIT 1
+         ) lm ON TRUE
+         ${searchWhere}
+         ORDER BY COALESCE(lm.created_at, ct.created_at) DESC
+         LIMIT 80`,
+        params
+      );
+
+      res.json(r.rows);
+    } catch (e) {
+      console.error("[admin/messages GET] hata:", e);
+      res.status(500).json({ error: "Sohbetler alınamadı." });
+    }
+  });
+
+  router.get("/messages/:threadId", requireAdmin, async (req, res) => {
+    try {
+      const { threadId } = req.params;
+      const [threadRes, msgsRes] = await Promise.all([
+        pool.query(
+          `SELECT ct.id, ct.created_at,
+                  ua.id AS user_a_id, ua.name AS user_a_name, ua.email AS user_a_email, ua.avatar_url AS user_a_avatar,
+                  ub.id AS user_b_id, ub.name AS user_b_name, ub.email AS user_b_email, ub.avatar_url AS user_b_avatar
+           FROM chat_threads ct
+           JOIN users ua ON ua.id = ct.user_a
+           JOIN users ub ON ub.id = ct.user_b
+           WHERE ct.id = $1`,
+          [threadId]
+        ),
+        pool.query(
+          `SELECT m.id, m.thread_id, m.sender_id, m.body, m.created_at, m.read_at,
+                  u.name AS sender_name, u.avatar_url AS sender_avatar
+           FROM messages m
+           LEFT JOIN users u ON u.id = m.sender_id
+           WHERE m.thread_id = $1
+           ORDER BY m.created_at ASC
+           LIMIT 300`,
+          [threadId]
+        ),
+      ]);
+
+      if (!threadRes.rows[0]) {
+        return res.status(404).json({ error: "Sohbet bulunamadı." });
+      }
+      res.json({
+        thread: threadRes.rows[0],
+        messages: msgsRes.rows,
+      });
+    } catch (e) {
+      console.error("[admin/messages/:threadId GET] hata:", e);
+      res.status(500).json({ error: "Mesaj detayları alınamadı." });
+    }
+  });
+
+  router.delete("/messages/:messageId", requireAdmin, async (req, res) => {
+    try {
+      await pool.query(`DELETE FROM messages WHERE id = $1`, [req.params.messageId]);
+      res.json({ ok: true });
+    } catch (e) {
+      console.error("[admin/messages DELETE] hata:", e);
+      res.status(500).json({ error: "Mesaj silinemedi." });
     }
   });
 

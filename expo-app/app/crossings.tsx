@@ -17,6 +17,9 @@ import {
   MessageCircle,
   Hand,
   RefreshCw,
+  Clock,
+  Navigation,
+  X as XIcon,
 } from "lucide-react-native";
 import { apiGet, apiPost } from "../src/api";
 import { useUser } from "../src/context/UserContext";
@@ -32,8 +35,9 @@ type CrossingItem = {
   last_location_name: string | null;
   last_lat: number | null;
   last_lng: number | null;
-  spots: { place: string; lat: number; lng: number; at: string }[];
+  spots: { place: string; lat: number; lng: number; distance_m?: number | null; at: string }[];
   last_crossed_at: string;
+  thread_id?: string | null;
   user: {
     id: string;
     name: string;
@@ -43,6 +47,7 @@ type CrossingItem = {
     avatar_url: string | null;
     live_vibe: string | null;
     favorite_song: string | null;
+    spotify_username?: string | null;
   };
 };
 
@@ -177,9 +182,9 @@ export default function CrossedPathsScreen() {
                 >
                   <View className="relative">
                     {av ? (
-                      <Image source={{ uri: av }} className="h-15 w-15 rounded-2xl bg-zinc-800" />
+                      <Image source={{ uri: av }} style={{ width: 56, height: 56 }} className="rounded-2xl bg-zinc-800" resizeMode="cover" />
                     ) : (
-                      <View className="h-15 w-15 rounded-2xl bg-zinc-800 items-center justify-center">
+                      <View style={{ width: 56, height: 56 }} className="rounded-2xl bg-zinc-800 items-center justify-center">
                         <Text className="text-lg font-black text-white">
                           {item.user.name.slice(0, 1)}
                         </Text>
@@ -212,20 +217,80 @@ export default function CrossedPathsScreen() {
                   </View>
                 </Pressable>
 
-                {/* Kesişilen Noktalar */}
-                {uniqueSpots.length > 0 ? (
-                  <View className="flex-row flex-wrap gap-1.5">
-                    {uniqueSpots.map((spot) => (
-                      <View
-                        key={spot}
-                        className="flex-row items-center gap-1 rounded-full bg-zinc-950 border border-pink-500/30 px-2.5 py-1"
-                      >
-                        <MapPin size={10} color="#f472b6" />
-                        <Text className="text-[11px] font-semibold text-zinc-200">{spot}</Text>
+                {/* Kesişilen Noktalar & Detaylı Konum Geçmişi */}
+                <View className="rounded-2xl border border-pink-500/25 bg-zinc-950/90 p-3 gap-2">
+                  <View className="flex-row items-center justify-between">
+                    <View className="flex-row items-center gap-1.5">
+                      <View className="h-5 w-5 rounded-md bg-pink-600 items-center justify-center">
+                        <XIcon size={11} color="#ffffff" strokeWidth={3} />
                       </View>
-                    ))}
+                      <Text className="text-[11px] font-black uppercase tracking-wider text-pink-300">
+                        {isTr ? "Kesişilen Mahalle & Noktalar" : "Exact Crossing Spots"}
+                      </Text>
+                    </View>
+                    {item.last_lat != null && item.last_lng != null ? (
+                      <Pressable
+                        onPress={() =>
+                          router.push({
+                            pathname: "/(tabs)/map",
+                            params: {
+                              focusLat: String(item.last_lat),
+                              focusLng: String(item.last_lng),
+                              focusCrossingId: item.id,
+                            },
+                          } as any)
+                        }
+                        className="flex-row items-center gap-1 rounded-full bg-pink-500/15 border border-pink-500/35 px-2.5 py-1"
+                      >
+                        <Navigation size={10} color="#f472b6" />
+                        <Text className="text-[10px] font-black text-pink-200">
+                          {isTr ? "Haritada Gör" : "View on Map"}
+                        </Text>
+                      </Pressable>
+                    ) : null}
                   </View>
-                ) : null}
+
+                  {item.spots && item.spots.length > 0 ? (
+                    <View className="gap-1.5">
+                      {item.spots.slice(0, 5).map((sp, idx) => (
+                        <View
+                          key={`${sp.place}-${sp.at}-${idx}`}
+                          className="flex-row items-center justify-between rounded-xl bg-zinc-900/90 px-3 py-2 border border-zinc-800/80"
+                        >
+                          <View className="flex-row items-center gap-2 flex-1 min-w-0 pr-2">
+                            <MapPin size={12} color="#f472b6" />
+                            <Text className="text-xs font-bold text-zinc-100" numberOfLines={1}>
+                              {sp.place || item.last_location_name || item.user.city || "İstanbul"}
+                            </Text>
+                            {sp.distance_m ? (
+                              <Text className="text-[10px] font-semibold text-amber-300">
+                                ~{sp.distance_m < 1000 ? `${sp.distance_m}m` : `${(sp.distance_m / 1000).toFixed(1)}km`}
+                              </Text>
+                            ) : null}
+                          </View>
+                          <View className="flex-row items-center gap-1">
+                            <Clock size={10} color="#71717a" />
+                            <Text className="text-[10px] text-zinc-400">
+                              {formatRelativeTime(sp.at, lang)}
+                            </Text>
+                          </View>
+                        </View>
+                      ))}
+                    </View>
+                  ) : uniqueSpots.length > 0 ? (
+                    <View className="flex-row flex-wrap gap-1.5">
+                      {uniqueSpots.map((spot) => (
+                        <View
+                          key={spot}
+                          className="flex-row items-center gap-1 rounded-full bg-zinc-900 border border-pink-500/30 px-2.5 py-1"
+                        >
+                          <MapPin size={10} color="#f472b6" />
+                          <Text className="text-[11px] font-semibold text-zinc-200">{spot}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+                </View>
 
                 {/* Aksiyonlar */}
                 <View className="flex-row gap-2">

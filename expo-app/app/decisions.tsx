@@ -198,9 +198,9 @@ export default function DecisionsHistoryScreen() {
                   className="flex-row items-center gap-3"
                 >
                   {av ? (
-                    <Image source={{ uri: av }} className="h-13 w-13 rounded-full bg-zinc-800" />
+                    <Image source={{ uri: av }} style={{ width: 52, height: 52 }} className="rounded-full bg-zinc-800" resizeMode="cover" />
                   ) : (
-                    <View className="h-13 w-13 rounded-full bg-zinc-800 items-center justify-center">
+                    <View style={{ width: 52, height: 52 }} className="rounded-full bg-zinc-800 items-center justify-center">
                       <Text className="text-base font-bold text-white">
                         {item.name.slice(0, 1)}
                       </Text>

@@ -21,6 +21,7 @@ import { optimizeImageUrl } from "../lib/imageUrl";
 import type {
   DiscoveryMapHandle,
   DiscoveryMapProps,
+  MapCrossing,
   MapVibe,
 } from "./DiscoveryMap.types";
 
@@ -64,7 +65,7 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
     .maplibregl-ctrl-logo, .maplibregl-ctrl-attrib { display: none !important; }
     .dm-pin {
       display: flex; align-items: center; justify-content: center;
-      border-radius: 50%; cursor: pointer; will-change: transform;
+      border-radius: 50%; cursor: pointer;
       box-sizing: border-box;
     }
     .dm-user {
@@ -109,6 +110,39 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
       background: rgba(16,185,129,0.28); border: 2.5px solid #34d399;
       display: flex; align-items: center; justify-content: center;
       font-size: 22px; box-shadow: 0 0 14px rgba(52,211,153,0.45);
+    }
+    @keyframes dmCrossPulse {
+      0% { transform: scale(0.94); box-shadow: 0 0 0 0 rgba(255, 0, 127, 0.65); }
+      70% { transform: scale(1.05); box-shadow: 0 0 0 10px rgba(255, 0, 127, 0); }
+      100% { transform: scale(0.94); box-shadow: 0 0 0 0 rgba(255, 0, 127, 0); }
+    }
+    /* Kök MapLibre marker div'ine ASLA transform animasyonu koymuyoruz;
+       yoksa MapLibre'nin translate(x,y) konumlandırmasını ezip sol üst köşeye (0,0) sabitler! */
+    .dm-cross-root {
+      width: 42px; height: 42px; cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .dm-cross-inner {
+      position: relative; width: 42px; height: 42px; border-radius: 14px;
+      background: linear-gradient(135deg, #FF007F 0%, #f97316 100%);
+      border: 2px solid #fff;
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 4px 16px rgba(255,0,127,0.55);
+      animation: dmCrossPulse 2.4s infinite ease-in-out;
+      box-sizing: border-box;
+    }
+    .dm-cross-count {
+      position: absolute; top: -7px; left: -7px;
+      min-width: 19px; height: 19px; padding: 0 4px; border-radius: 999px;
+      background: #09090b; border: 1.5px solid #fbbf24; color: #fde68a;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 9px; font-weight: 900;
+      display: flex; align-items: center; justify-content: center; pointer-events: none;
+    }
+    .dm-cross-av {
+      position: absolute; bottom: -4px; right: -4px;
+      width: 20px; height: 20px; border-radius: 50%; object-fit: cover;
+      border: 1.5px solid #09090b; pointer-events: none;
     }
   </style>
 </head>
@@ -234,6 +268,27 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
               return div;
             });
           }
+        });
+
+        (data.crossings || []).forEach(function(c) {
+          var xKey = "x-" + c.id;
+          nextKeys.add(xKey);
+          var xSig = "x:" + c.id + ":" + c.count + ":" + (c.thumb || "");
+          upsert(xKey, c.lng, c.lat, xSig, function() {
+            var root = document.createElement("div");
+            root.className = "dm-cross-root";
+            var av = c.thumb ? '<img class="dm-cross-av" src="' + esc(c.thumb) + '" />' : "";
+            root.innerHTML =
+              '<div class="dm-cross-inner">' +
+              '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>' +
+              '<span class="dm-cross-count">' + c.count + 'x</span>' + av +
+              '</div>';
+            root.addEventListener("click", function(ev) {
+              ev.stopPropagation();
+              postRN({ type: "crossingPress", id: c.id });
+            });
+            return root;
+          });
         });
 
         (data.vibes || []).forEach(function(v) {
@@ -374,10 +429,12 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
       initialZoom,
       users,
       vibes,
+      crossings = [],
       destinationMarker,
       pickedSpot,
       onUserPress,
       onVibePress,
+      onCrossingPress,
       onBoundsChange,
       onMapPress,
     },
@@ -389,12 +446,16 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
 
     const onUserPressRef = useRef(onUserPress);
     const onVibePressRef = useRef(onVibePress);
+    const onCrossingPressRef = useRef(onCrossingPress);
     const onBoundsChangeRef = useRef(onBoundsChange);
     const onMapPressRef = useRef(onMapPress);
+    const crossingsRef = useRef(crossings);
     onUserPressRef.current = onUserPress;
     onVibePressRef.current = onVibePress;
+    onCrossingPressRef.current = onCrossingPress;
     onBoundsChangeRef.current = onBoundsChange;
     onMapPressRef.current = onMapPress;
+    crossingsRef.current = crossings;
 
     // HTML yalnızca ilk mount'ta üretilir — WebView asla yeniden yüklenmez
     const htmlSource = useMemo(
@@ -414,6 +475,18 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
       const maxCount = bounds && bounds.latitudeDelta > 0.14 ? 14 : 28;
       return filtered.slice(0, maxCount);
     }, [vibes, bounds]);
+
+    const visibleCrossings = useMemo(() => {
+      return crossings
+        .filter(
+          (c): c is MapCrossing & { last_lat: number; last_lng: number } =>
+            c.last_lat != null &&
+            c.last_lng != null &&
+            Number.isFinite(c.last_lat) &&
+            Number.isFinite(c.last_lng)
+        )
+        .slice(0, 24);
+    }, [crossings]);
 
     const syncPayload = useMemo(() => {
       return {
@@ -446,6 +519,13 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
           emoji: getEmojiForVibe(v),
           count: v.message_count || 0,
         })),
+        crossings: visibleCrossings.map((c) => ({
+          id: c.id,
+          lat: c.last_lat,
+          lng: c.last_lng,
+          count: c.crossing_count,
+          thumb: optimizeImageUrl(c.user.avatar_url, "pin"),
+        })),
         dest: destinationMarker
           ? {
               lat: destinationMarker.latitude,
@@ -461,7 +541,7 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
             }
           : null,
       };
-    }, [clusteredUsers, visibleVibes, destinationMarker, pickedSpot]);
+    }, [clusteredUsers, visibleVibes, visibleCrossings, destinationMarker, pickedSpot]);
 
     const latestPayloadRef = useRef(syncPayload);
     latestPayloadRef.current = syncPayload;
@@ -504,6 +584,9 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
             onUserPressRef.current(msg.id);
           } else if (msg.type === "vibePress" && msg.id) {
             onVibePressRef.current(msg.id);
+          } else if (msg.type === "crossingPress" && msg.id) {
+            const found = crossingsRef.current.find((c) => c.id === msg.id);
+            if (found) onCrossingPressRef.current?.(found);
           } else if (msg.type === "mapPress") {
             onMapPressRef.current?.({ lat: msg.lat, lng: msg.lng });
           }

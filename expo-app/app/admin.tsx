@@ -44,6 +44,7 @@ import {
   EyeOff,
   Zap,
   Lock,
+  MessageSquare,
 } from "lucide-react-native";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../src/api";
 import { useUser } from "../src/context/UserContext";
@@ -53,7 +54,36 @@ import { formatRelativeTime } from "../src/lib/time";
 import { LanguagePickerModal } from "../src/components/LanguagePickerModal";
 import type { PublicAppConfig } from "../src/types";
 
-type AdminTab = "overview" | "data" | "users" | "vibes" | "reports" | "settings";
+type AdminTab = "overview" | "users" | "messages" | "data" | "vibes" | "reports" | "settings";
+
+type AdminThreadRow = {
+  id: string;
+  created_at: string;
+  user_a_id: string;
+  user_a_name: string;
+  user_a_email: string | null;
+  user_a_avatar: string | null;
+  user_a_city: string | null;
+  user_b_id: string;
+  user_b_name: string;
+  user_b_email: string | null;
+  user_b_avatar: string | null;
+  user_b_city: string | null;
+  message_count: number;
+  last_message: string | null;
+  last_message_at: string | null;
+};
+
+type AdminMessageRow = {
+  id: string;
+  thread_id: string;
+  sender_id: string;
+  body: string;
+  created_at: string;
+  read_at: string | null;
+  sender_name: string | null;
+  sender_avatar: string | null;
+};
 
 type StatsPayload = {
   overview: {
@@ -94,6 +124,16 @@ type StatsPayload = {
   tableCounts?: Record<string, number>;
   topGenres?: { genre: string; count: number }[];
   topHotspots?: { spot: string; count: number }[];
+  demographics?: {
+    avgAge: number | null;
+    minAge: number | null;
+    maxAge: number | null;
+    avgHeight: number | null;
+    bioCount: number;
+    ageDistribution: { bucket: string; count: number }[];
+    topLookingFor: { label: string; count: number }[];
+    topZodiacs: { label: string; count: number }[];
+  };
   genderSplit?: { female: number; male: number; other: number };
   systemHealth?: {
     dbLatencyMs: number;
@@ -265,6 +305,16 @@ export default function AdminDashboardScreen() {
 
   const [confirmDeleteUser, setConfirmDeleteUser] = useState<AdminUserRow | null>(null);
 
+  // Sohbetler / Mesajlar İzleme (Ayrı Sayfa)
+  const [threadsList, setThreadsList] = useState<AdminThreadRow[]>([]);
+  const [threadSearch, setThreadSearch] = useState("");
+  const [loadingThreads, setLoadingThreads] = useState(false);
+  const [activeThreadDetail, setActiveThreadDetail] = useState<{
+    thread: AdminThreadRow;
+    messages: AdminMessageRow[];
+  } | null>(null);
+  const [loadingThreadDetail, setLoadingThreadDetail] = useState(false);
+
   const isAdmin = Boolean(user && user.role === "admin");
 
   const theme = dark
@@ -376,15 +426,64 @@ export default function AdminDashboardScreen() {
     }
   }, [showToast]);
 
+  const loadMessages = useCallback(async () => {
+    setLoadingThreads(true);
+    try {
+      const q = new URLSearchParams();
+      if (threadSearch.trim()) q.set("search", threadSearch.trim());
+      const data = await apiGet<AdminThreadRow[]>(`/api/admin/messages?${q.toString()}`);
+      setThreadsList(Array.isArray(data) ? data : []);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Error", "error");
+    } finally {
+      setLoadingThreads(false);
+    }
+  }, [threadSearch, showToast]);
+
+  const openThreadDetail = useCallback(
+    async (threadId: string) => {
+      setLoadingThreadDetail(true);
+      try {
+        const res = await apiGet<{ thread: AdminThreadRow; messages: AdminMessageRow[] }>(
+          `/api/admin/messages/${threadId}`
+        );
+        setActiveThreadDetail(res);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Error", "error");
+      } finally {
+        setLoadingThreadDetail(false);
+      }
+    },
+    [showToast]
+  );
+
+  const deleteAdminMessage = useCallback(
+    async (messageId: string) => {
+      try {
+        await apiDelete(`/api/admin/messages/${messageId}`);
+        setActiveThreadDetail((prev) =>
+          prev
+            ? { ...prev, messages: prev.messages.filter((m) => m.id !== messageId) }
+            : prev
+        );
+        showToast(lang === "tr" ? "Mesaj silindi." : "Message deleted.", "info");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Error", "error");
+      }
+    },
+    [lang, showToast]
+  );
+
   useEffect(() => {
     if (!isAdmin) return;
     if (tab === "overview") void loadStats();
     else if (tab === "data") void loadFeatureData();
     else if (tab === "users") void loadUsers();
+    else if (tab === "messages") void loadMessages();
     else if (tab === "vibes") void loadVibes();
     else if (tab === "reports") void loadReports();
     else if (tab === "settings") void loadSettings();
-  }, [isAdmin, tab, loadStats, loadFeatureData, loadUsers, loadVibes, loadReports, loadSettings]);
+  }, [isAdmin, tab, loadStats, loadFeatureData, loadUsers, loadMessages, loadVibes, loadReports, loadSettings]);
 
   const openEditModal = (u: AdminUserRow) => {
     setEditingUser(u);
@@ -635,8 +734,9 @@ export default function AdminDashboardScreen() {
 
   const NAV_ITEMS: { key: AdminTab; label: string; icon: React.ComponentType<{ size: number; color: string }> }[] = [
     { key: "overview", label: t("admin.tabOverview"), icon: LayoutDashboard },
-    { key: "data", label: lang === "tr" ? "Veri & Özellikler" : "Data & Features", icon: Database },
     { key: "users", label: t("admin.tabUsers"), icon: Users },
+    { key: "messages", label: lang === "tr" ? "Mesajlar" : "Messages", icon: MessageSquare },
+    { key: "data", label: lang === "tr" ? "Özellikler" : "Features", icon: Database },
     { key: "vibes", label: t("admin.tabVibes"), icon: Sparkles },
     { key: "reports", label: t("admin.tabReports"), icon: Flag },
     { key: "settings", label: t("admin.tabSettings"), icon: Sliders },
@@ -853,6 +953,7 @@ export default function AdminDashboardScreen() {
                   if (tab === "overview") void loadStats();
                   else if (tab === "data") void loadFeatureData();
                   else if (tab === "users") void loadUsers();
+                  else if (tab === "messages") void loadMessages();
                   else if (tab === "vibes") void loadVibes();
                   else if (tab === "reports") void loadReports();
                   else if (tab === "settings") void loadSettings();
@@ -903,81 +1004,91 @@ export default function AdminDashboardScreen() {
             </View>
           </View>
 
-          {/* MOBILE TABS — yatay kaydırılabilir, sıfır kırpma */}
+          {/* MOBILE TABS — Sabit yükseklikli yatay çubuk, sıfır kesilme/kırpma */}
           {!isDesktop ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
+            <View
               style={{
-                flexGrow: 0,
+                height: 58,
+                flexShrink: 0,
                 backgroundColor: theme.panel,
                 borderBottomWidth: 1,
                 borderBottomColor: theme.border,
-              }}
-              contentContainerStyle={{
-                paddingHorizontal: 12,
-                paddingVertical: 10,
-                gap: 8,
-                alignItems: "center",
+                justifyContent: "center",
               }}
             >
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const active = tab === item.key;
-                const badge =
-                  item.key === "reports" && stats?.overview.pendingReports
-                    ? stats.overview.pendingReports
-                    : null;
-                return (
-                  <Pressable
-                    key={item.key}
-                    onPress={() => setTab(item.key)}
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 6,
-                      paddingHorizontal: 12,
-                      paddingVertical: 8,
-                      borderRadius: 99,
-                      backgroundColor: active ? "#FF007F" : theme.input,
-                      borderWidth: 1,
-                      borderColor: active ? "#FF007F" : theme.border,
-                    }}
-                  >
-                    <Icon size={14} color={active ? "#ffffff" : theme.sub} />
-                    <Text
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{
+                  paddingHorizontal: 12,
+                  gap: 8,
+                  alignItems: "center",
+                  height: 58,
+                }}
+              >
+                {NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const active = tab === item.key;
+                  const badge =
+                    item.key === "reports" && stats?.overview.pendingReports
+                      ? stats.overview.pendingReports
+                      : null;
+                  return (
+                    <Pressable
+                      key={item.key}
+                      onPress={() => setTab(item.key)}
                       style={{
-                        color: active ? "#ffffff" : theme.sub,
-                        fontSize: 12,
-                        fontWeight: "800",
+                        height: 38,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: 6,
+                        paddingHorizontal: 14,
+                        borderRadius: 999,
+                        backgroundColor: active ? "#FF007F" : theme.input,
+                        borderWidth: 1,
+                        borderColor: active ? "#FF007F" : theme.border,
                       }}
                     >
-                      {item.label}
-                    </Text>
-                    {badge ? (
-                      <View
+                      <Icon size={14} color={active ? "#ffffff" : theme.sub} />
+                      <Text
+                        numberOfLines={1}
                         style={{
-                          backgroundColor: active ? "#ffffff" : "#f43f5e",
-                          borderRadius: 99,
-                          paddingHorizontal: 5,
-                          paddingVertical: 1,
+                          color: active ? "#ffffff" : theme.text,
+                          fontSize: 12,
+                          fontWeight: "800",
+                          lineHeight: 16,
                         }}
                       >
-                        <Text
+                        {item.label}
+                      </Text>
+                      {badge ? (
+                        <View
                           style={{
-                            color: active ? "#FF007F" : "#ffffff",
-                            fontSize: 10,
-                            fontWeight: "900",
+                            backgroundColor: active ? "#ffffff" : "#f43f5e",
+                            borderRadius: 99,
+                            paddingHorizontal: 6,
+                            height: 18,
+                            alignItems: "center",
+                            justifyContent: "center",
                           }}
                         >
-                          {badge}
-                        </Text>
-                      </View>
-                    ) : null}
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
+                          <Text
+                            style={{
+                              color: active ? "#FF007F" : "#ffffff",
+                              fontSize: 10,
+                              fontWeight: "900",
+                            }}
+                          >
+                            {badge}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
           ) : null}
 
           {/* CONTENT */}
@@ -1069,6 +1180,142 @@ export default function AdminDashboardScreen() {
                     );
                   })}
                 </View>
+
+                {/* DEMOGRAFİ & PROFİL ORTALAMALARI (Yaş, Boy, Dağılım, Tercihler) */}
+                {stats?.demographics ? (
+                  <View
+                    style={{
+                      backgroundColor: theme.card,
+                      borderColor: theme.border,
+                      borderWidth: 1,
+                      borderRadius: 20,
+                      padding: 16,
+                      gap: 14,
+                    }}
+                  >
+                    <Text style={{ color: theme.text, fontSize: 15, fontWeight: "900" }}>
+                      📊 {lang === "tr" ? "Kullanıcı Demografisi & Profil Ortalamaları" : "User Demographics & Averages"}
+                    </Text>
+
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                      {[
+                        {
+                          label: lang === "tr" ? "Ortalama Yaş" : "Avg Age",
+                          val: stats.demographics.avgAge ? `${stats.demographics.avgAge}` : "—",
+                          sub:
+                            stats.demographics.minAge && stats.demographics.maxAge
+                              ? `${stats.demographics.minAge} - ${stats.demographics.maxAge} yaş aralığı`
+                              : "",
+                          color: "#FF007F",
+                        },
+                        {
+                          label: lang === "tr" ? "Ortalama Boy" : "Avg Height",
+                          val: stats.demographics.avgHeight ? `${stats.demographics.avgHeight} cm` : "—",
+                          sub: `${stats.demographics.bioCount} biyografili profil`,
+                          color: "#38bdf8",
+                        },
+                        {
+                          label: lang === "tr" ? "Toplam Mesaj" : "Messages",
+                          val: `${stats.overview.totalMessages ?? 0}`,
+                          sub: `Son 24s: +${stats.overview.messages24h ?? 0}`,
+                          color: "#34d399",
+                        },
+                      ].map((m) => (
+                        <View
+                          key={m.label}
+                          style={{
+                            flexGrow: 1,
+                            flexBasis: isCompactPhone ? "100%" : "30%",
+                            backgroundColor: theme.input,
+                            borderColor: theme.border,
+                            borderWidth: 1,
+                            borderRadius: 14,
+                            padding: 12,
+                          }}
+                        >
+                          <Text style={{ color: theme.sub, fontSize: 11, fontWeight: "700" }}>{m.label}</Text>
+                          <Text style={{ color: m.color, fontSize: 20, fontWeight: "900", marginTop: 2 }}>
+                            {m.val}
+                          </Text>
+                          {m.sub ? (
+                            <Text style={{ color: theme.muted, fontSize: 10, marginTop: 2 }}>{m.sub}</Text>
+                          ) : null}
+                        </View>
+                      ))}
+                    </View>
+
+                    {/* Yaş Aralığı Dağılımı */}
+                    {stats.demographics.ageDistribution.length > 0 ? (
+                      <View style={{ gap: 8 }}>
+                        <Text style={{ color: theme.sub, fontSize: 11, fontWeight: "800", textTransform: "uppercase" }}>
+                          {lang === "tr" ? "Yaş Aralığı Dağılımı" : "Age Distribution"}
+                        </Text>
+                        {(() => {
+                          const maxAgeCount = Math.max(
+                            1,
+                            ...stats.demographics!.ageDistribution.map((b) => b.count)
+                          );
+                          return stats.demographics!.ageDistribution.map((b) => (
+                            <View key={b.bucket} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                              <Text style={{ color: theme.text, width: 46, fontSize: 12, fontWeight: "800" }}>
+                                {b.bucket}
+                              </Text>
+                              <View
+                                style={{
+                                  flex: 1,
+                                  height: 10,
+                                  borderRadius: 99,
+                                  backgroundColor: theme.input,
+                                  overflow: "hidden",
+                                }}
+                              >
+                                <View
+                                  style={{
+                                    width: `${Math.max(8, Math.round((b.count / maxAgeCount) * 100))}%`,
+                                    height: "100%",
+                                    backgroundColor: "#a78bfa",
+                                    borderRadius: 99,
+                                  }}
+                                />
+                              </View>
+                              <Text style={{ color: theme.sub, width: 32, textAlign: "right", fontSize: 12, fontWeight: "800" }}>
+                                {b.count}
+                              </Text>
+                            </View>
+                          ));
+                        })()}
+                      </View>
+                    ) : null}
+
+                    {/* Popüler İlişki Tercihleri & Burçlar */}
+                    {stats.demographics.topLookingFor.length > 0 ? (
+                      <View style={{ gap: 6 }}>
+                        <Text style={{ color: theme.sub, fontSize: 11, fontWeight: "800", textTransform: "uppercase" }}>
+                          {lang === "tr" ? "En Çok Arananlar" : "Top Looking For"}
+                        </Text>
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                          {stats.demographics.topLookingFor.map((lf) => (
+                            <View
+                              key={lf.label}
+                              style={{
+                                backgroundColor: theme.input,
+                                borderColor: theme.border,
+                                borderWidth: 1,
+                                borderRadius: 99,
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                              }}
+                            >
+                              <Text style={{ color: theme.text, fontSize: 11, fontWeight: "700" }}>
+                                {lf.label} ({lf.count})
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
 
                 {/* SİSTEM SAĞLIĞI, MESAJ TRAFİĞİ & CİNSİYET DAĞILIMI */}
                 {stats?.systemHealth ? (
@@ -2560,9 +2807,260 @@ export default function AdminDashboardScreen() {
                 </View>
               </View>
             ) : null}
+
+            {/* MESSAGES / CONVERSATIONS MONITOR TAB */}
+            {tab === "messages" ? (
+              <View style={{ gap: 14 }}>
+                <View
+                  style={{
+                    backgroundColor: theme.card,
+                    borderColor: theme.border,
+                    borderWidth: 1,
+                    borderRadius: 18,
+                    padding: 14,
+                    gap: 10,
+                  }}
+                >
+                  <Text style={{ color: theme.text, fontSize: 15, fontWeight: "900" }}>
+                    💬 {lang === "tr" ? "Kullanıcı Sohbetleri & Mesaj İzleme" : "User Conversations Monitor"}
+                  </Text>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 8,
+                      height: 44,
+                      borderRadius: 12,
+                      backgroundColor: theme.input,
+                      borderColor: theme.border,
+                      borderWidth: 1,
+                      paddingHorizontal: 12,
+                    }}
+                  >
+                    <Search size={16} color={theme.muted} />
+                    <TextInput
+                      value={threadSearch}
+                      onChangeText={setThreadSearch}
+                      onSubmitEditing={() => void loadMessages()}
+                      placeholder={
+                        lang === "tr"
+                          ? "Kullanıcı adı, e-posta veya mesaj içeriği ara..."
+                          : "Search user, email or message..."
+                      }
+                      placeholderTextColor={theme.muted}
+                      style={{ flex: 1, color: theme.text, fontSize: 13 }}
+                    />
+                    <Pressable
+                      onPress={() => void loadMessages()}
+                      style={{
+                        height: 30,
+                        paddingHorizontal: 12,
+                        borderRadius: 8,
+                        backgroundColor: "#FF007F",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <Text style={{ color: "#fff", fontSize: 11, fontWeight: "800" }}>
+                        {lang === "tr" ? "Ara" : "Search"}
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+
+                {loadingThreads ? (
+                  <ActivityIndicator color="#FF007F" style={{ marginVertical: 30 }} />
+                ) : threadsList.length === 0 ? (
+                  <View
+                    style={{
+                      backgroundColor: theme.card,
+                      borderColor: theme.border,
+                      borderWidth: 1,
+                      borderRadius: 18,
+                      padding: 28,
+                      alignItems: "center",
+                    }}
+                  >
+                    <MessageSquare size={28} color={theme.muted} />
+                    <Text style={{ color: theme.sub, fontSize: 13, fontWeight: "700", marginTop: 8 }}>
+                      {lang === "tr" ? "Eşleşen sohbet bulunamadı." : "No conversations found."}
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={{ gap: 10 }}>
+                    {threadsList.map((th) => (
+                      <Pressable
+                        key={th.id}
+                        onPress={() => void openThreadDetail(th.id)}
+                        style={{
+                          backgroundColor: theme.card,
+                          borderColor: theme.border,
+                          borderWidth: 1,
+                          borderRadius: 16,
+                          padding: 14,
+                          gap: 8,
+                        }}
+                      >
+                        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                          <Text
+                            style={{ color: theme.text, fontSize: 14, fontWeight: "900", flex: 1 }}
+                            numberOfLines={1}
+                          >
+                            {th.user_a_name} ↔ {th.user_b_name}
+                          </Text>
+                          <View
+                            style={{
+                              backgroundColor: "rgba(255, 0, 127, 0.16)",
+                              borderRadius: 99,
+                              paddingHorizontal: 9,
+                              paddingVertical: 3,
+                            }}
+                          >
+                            <Text style={{ color: "#f472b6", fontSize: 11, fontWeight: "800" }}>
+                              {th.message_count} {lang === "tr" ? "mesaj" : "msgs"}
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={{ color: theme.sub, fontSize: 12 }} numberOfLines={2}>
+                          {th.last_message || (lang === "tr" ? "(Henüz mesaj yok)" : "(No messages yet)")}
+                        </Text>
+                        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                          <Text style={{ color: theme.muted, fontSize: 10 }}>
+                            {th.last_message_at ? formatRelativeTime(th.last_message_at, lang) : ""}
+                          </Text>
+                          <Text style={{ color: "#a78bfa", fontSize: 11, fontWeight: "800" }}>
+                            {lang === "tr" ? "Sohbeti Aç →" : "Open Thread →"}
+                          </Text>
+                        </View>
+                      </Pressable>
+                    ))}
+                  </View>
+                )}
+              </View>
+            ) : null}
           </ScrollView>
         </View>
       </View>
+
+      {/* THREAD DETAIL MODAL (ADMIN MESAJ İNCELEME) */}
+      <Modal
+        visible={activeThreadDetail !== null || loadingThreadDetail}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setActiveThreadDetail(null)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "rgba(0,0,0,0.75)",
+            justifyContent: "center",
+            alignItems: "center",
+            padding: 14,
+          }}
+        >
+          <View
+            style={{
+              width: "100%",
+              maxWidth: 560,
+              maxHeight: "88%",
+              backgroundColor: theme.card,
+              borderColor: theme.border,
+              borderWidth: 1,
+              borderRadius: 22,
+              overflow: "hidden",
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                padding: 16,
+                borderBottomWidth: 1,
+                borderBottomColor: theme.border,
+              }}
+            >
+              <View style={{ flex: 1, paddingRight: 10 }}>
+                <Text style={{ color: theme.text, fontSize: 15, fontWeight: "900" }} numberOfLines={1}>
+                  {activeThreadDetail
+                    ? `${activeThreadDetail.thread.user_a_name} ↔ ${activeThreadDetail.thread.user_b_name}`
+                    : lang === "tr"
+                      ? "Sohbet Yükleniyor..."
+                      : "Loading..."}
+                </Text>
+                {activeThreadDetail ? (
+                  <Text style={{ color: theme.muted, fontSize: 11, marginTop: 2 }}>
+                    {activeThreadDetail.messages.length} {lang === "tr" ? "mesaj kayıtlı" : "messages"}
+                  </Text>
+                ) : null}
+              </View>
+              <Pressable
+                onPress={() => setActiveThreadDetail(null)}
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: 10,
+                  backgroundColor: theme.input,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <X size={18} color={theme.sub} />
+              </Pressable>
+            </View>
+
+            {loadingThreadDetail ? (
+              <View style={{ padding: 40, alignItems: "center" }}>
+                <ActivityIndicator size="large" color="#FF007F" />
+              </View>
+            ) : (
+              <ScrollView contentContainerStyle={{ padding: 14, gap: 10 }}>
+                {(activeThreadDetail?.messages || []).length === 0 ? (
+                  <Text style={{ color: theme.sub, textAlign: "center", paddingVertical: 24, fontSize: 13 }}>
+                    {lang === "tr" ? "Bu sohbette henüz mesaj yok." : "No messages in this thread."}
+                  </Text>
+                ) : (
+                  (activeThreadDetail?.messages || []).map((m) => {
+                    const isUserA = m.sender_id === activeThreadDetail?.thread.user_a_id;
+                    return (
+                      <View
+                        key={m.id}
+                        style={{
+                          backgroundColor: isUserA ? "rgba(139, 92, 246, 0.14)" : theme.input,
+                          borderColor: isUserA ? "rgba(139, 92, 246, 0.35)" : theme.border,
+                          borderWidth: 1,
+                          borderRadius: 14,
+                          padding: 12,
+                          gap: 4,
+                        }}
+                      >
+                        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                          <Text style={{ color: isUserA ? "#c4b5fd" : "#f472b6", fontSize: 12, fontWeight: "800" }}>
+                            {m.sender_name || "Kullanıcı"}
+                          </Text>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                            <Text style={{ color: theme.muted, fontSize: 10 }}>
+                              {formatRelativeTime(m.created_at, lang)}
+                            </Text>
+                            <Pressable
+                              onPress={() => void deleteAdminMessage(m.id)}
+                              hitSlop={8}
+                              style={{ padding: 2 }}
+                            >
+                              <Trash2 size={13} color="#fb7185" />
+                            </Pressable>
+                          </View>
+                        </View>
+                        <Text style={{ color: theme.text, fontSize: 13, lineHeight: 19 }}>{m.body}</Text>
+                      </View>
+                    );
+                  })
+                )}
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      </Modal>
 
       {/* EDIT USER MODAL (Scrollable for small phones) */}
       <Modal

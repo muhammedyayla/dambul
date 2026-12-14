@@ -7,7 +7,7 @@ import { I18nProvider } from "../src/i18n";
 import { UserProvider } from "../src/context/UserContext";
 
 export const unstable_settings = {
-  initialRouteName: "(tabs)",
+  anchor: "(tabs)",
 };
 
 export default function RootLayout() {

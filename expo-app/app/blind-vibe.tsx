@@ -7,6 +7,8 @@ import {
   Image,
   TextInput,
   ActivityIndicator,
+  ScrollView,
+  useWindowDimensions,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -54,9 +56,12 @@ type BlindPayload = {
 
 export default function BlindVibeScreen() {
   const router = useRouter();
+  const { width: screenWidth } = useWindowDimensions();
   const { showToast } = useUser();
   const { lang } = useI18n();
   const isTr = lang === "tr";
+
+  const numColumns = screenWidth >= 900 ? 2 : 1;
 
   const [activePrompt, setActivePrompt] = useState("first_date_vibe");
   const [prompts, setPrompts] = useState<PromptDef[]>([]);
@@ -143,15 +148,15 @@ export default function BlindVibeScreen() {
       <View className="flex-row items-center gap-2.5 px-4 py-3 border-b border-zinc-900">
         <Pressable
           onPress={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/pulse" as any))}
-          className="h-10 w-10 items-center justify-center rounded-full bg-zinc-900"
+          className="h-10 w-10 items-center justify-center rounded-full bg-zinc-900 active:bg-zinc-800"
         >
           <ChevronLeft size={22} color="#ffffff" />
         </Pressable>
-        <View className="flex-1">
-          <Text className="text-lg font-black text-white">
+        <View className="flex-1 min-w-0">
+          <Text className="text-base font-black text-white" numberOfLines={1}>
             {isTr ? "🎭 Kör Vibe (Önce Kişilik)" : "🎭 Blind Vibe (Personality First)"}
           </Text>
-          <Text className="text-xs text-zinc-400">
+          <Text className="text-[11px] text-zinc-400" numberOfLines={1}>
             {isTr
               ? "Fotoğraflar gizli! Cevabına vurulduğun kişinin kilidini aç"
               : "Photos stay blurred until you vibe with their answer"}
@@ -159,44 +164,51 @@ export default function BlindVibeScreen() {
         </View>
       </View>
 
-      {/* Soru Sekmeleri */}
-      <View className="flex-row gap-2 px-4 py-3 border-b border-zinc-900">
-        {prompts.map((p) => {
-          const active = p.key === activePrompt;
-          return (
-            <Pressable
-              key={p.key}
-              onPress={() => setActivePrompt(p.key)}
-              className={`flex-1 flex-row items-center justify-center gap-1 py-2 rounded-xl border ${
-                active
-                  ? "bg-violet-600/25 border-violet-400"
-                  : "bg-zinc-900 border-zinc-800"
-              }`}
-            >
-              <Text style={{ fontSize: 14 }}>{p.emoji}</Text>
-              <Text
-                className={`text-[11px] font-bold ${active ? "text-violet-200" : "text-zinc-400"}`}
-                numberOfLines={1}
-              >
-                {p.key === "first_date_vibe"
+      {/* Soru Sekmeleri — Sabit Yükseklikli Yatay Kaydırılabilir */}
+      <View style={{ height: 56, flexShrink: 0 }} className="border-b border-zinc-900 justify-center">
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ paddingHorizontal: 14, gap: 8, alignItems: "center", height: 56 }}
+        >
+          {prompts.map((p) => {
+            const active = p.key === activePrompt;
+            const shortLabel =
+              p.key === "first_date_vibe"
+                ? isTr
+                  ? "İlk Buluşma"
+                  : "First Date"
+                : p.key === "late_night_2am"
                   ? isTr
-                    ? "İlk Buluşma"
-                    : "First Date"
-                  : p.key === "late_night_2am"
-                    ? isTr
-                      ? "Gece 02:00"
-                      : "2 AM"
-                    : "Green Flag"}
-              </Text>
-            </Pressable>
-          );
-        })}
+                    ? "Gece 02:00"
+                    : "2 AM"
+                  : "Green Flag";
+            return (
+              <Pressable
+                key={p.key}
+                onPress={() => setActivePrompt(p.key)}
+                style={{ height: 38 }}
+                className={`flex-row items-center justify-center gap-1.5 px-4 rounded-full border ${
+                  active ? "bg-violet-600/25 border-violet-400" : "bg-zinc-900 border-zinc-800"
+                }`}
+              >
+                <Text style={{ fontSize: 14 }}>{p.emoji}</Text>
+                <Text
+                  className={`text-xs font-bold ${active ? "text-violet-200" : "text-zinc-300"}`}
+                  numberOfLines={1}
+                >
+                  {shortLabel}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
       </View>
 
       {/* Kendi Cevabın Kutusu */}
       {currentPromptObj ? (
         <View className="mx-4 mt-3 rounded-2xl border border-violet-500/35 bg-violet-950/20 p-3.5 gap-2">
-          <Text className="text-xs font-black text-violet-200">
+          <Text className="text-xs font-black text-violet-200 leading-5">
             {currentPromptObj.emoji}{" "}
             {isTr ? currentPromptObj.title_tr : currentPromptObj.title_en}
           </Text>
@@ -209,22 +221,22 @@ export default function BlindVibeScreen() {
               }
               placeholderTextColor="#71717a"
               maxLength={260}
-              className="flex-1 h-10 rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-white"
+              className="flex-1 h-11 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 text-xs text-white"
             />
             <Pressable
               onPress={() => void saveAnswer()}
               disabled={saving}
-              className="h-10 px-3.5 items-center justify-center rounded-xl bg-violet-600"
+              className="h-11 w-11 items-center justify-center rounded-xl bg-violet-600 active:bg-violet-700"
             >
               {saving ? (
                 <ActivityIndicator size="small" color="#ffffff" />
               ) : (
-                <Send size={14} color="#ffffff" />
+                <Send size={16} color="#ffffff" />
               )}
             </Pressable>
           </View>
           {myAnswers[activePrompt] ? (
-            <Text className="text-[10px] text-emerald-300 font-semibold">
+            <Text className="text-[11px] text-emerald-300 font-semibold">
               ✓ {isTr ? "Cevabın yayında" : "Your answer is live"}
             </Text>
           ) : null}
@@ -237,21 +249,42 @@ export default function BlindVibeScreen() {
         </View>
       ) : (
         <FlatList
+          key={`blind-${numColumns}`}
           data={cards}
+          numColumns={numColumns}
           keyExtractor={(item) => item.id}
           contentContainerStyle={{ padding: 14, paddingBottom: 40, gap: 12 }}
+          columnWrapperStyle={numColumns > 1 ? { gap: 12 } : undefined}
+          ListEmptyComponent={
+            <View className="py-16 items-center px-6">
+              <EyeOff size={32} color="#a78bfa" />
+              <Text className="text-white text-sm font-black mt-3 text-center">
+                {isTr ? "Bu soruya henüz cevap gelmemiş" : "No answers for this prompt yet"}
+              </Text>
+            </View>
+          }
           renderItem={({ item }) => (
-            <View className="rounded-3xl border border-zinc-800 bg-zinc-900/85 p-4 gap-3">
+            <View
+              style={numColumns > 1 ? { flex: 1 } : undefined}
+              className="rounded-3xl border border-zinc-800 bg-zinc-900/90 p-4 gap-3"
+            >
               <View className="flex-row items-center gap-3">
-                <View className="h-13 w-13 rounded-2xl overflow-hidden bg-zinc-800 relative items-center justify-center">
+                <View
+                  style={{ width: 52, height: 52 }}
+                  className="rounded-2xl overflow-hidden bg-zinc-800 relative items-center justify-center flex-shrink-0"
+                >
                   {item.avatar_url ? (
                     <Image
                       source={{ uri: item.avatar_url }}
                       blurRadius={item.is_unlocked ? 0 : 22}
-                      className="h-full w-full"
+                      style={{ width: 52, height: 52 }}
                       resizeMode="cover"
                     />
-                  ) : null}
+                  ) : (
+                    <Text className="text-base font-black text-white">
+                      {item.display_name.slice(0, 1)}
+                    </Text>
+                  )}
                   {!item.is_unlocked ? (
                     <View className="absolute inset-0 bg-black/35 items-center justify-center">
                       <EyeOff size={16} color="#ffffff" />
@@ -259,27 +292,27 @@ export default function BlindVibeScreen() {
                   ) : null}
                 </View>
 
-                <View className="flex-1">
+                <View className="flex-1 min-w-0">
                   <View className="flex-row items-center gap-1.5">
-                    <Text className="text-sm font-black text-white">
+                    <Text className="text-sm font-black text-white flex-shrink" numberOfLines={1}>
                       {item.display_name}
                       {item.age ? `, ${item.age}` : ""}
                     </Text>
-                    {item.is_verified ? <BadgeCheck size={13} color="#38bdf8" /> : null}
+                    {item.is_verified ? <BadgeCheck size={14} color="#38bdf8" /> : null}
                   </View>
-                  <Text className="text-[11px] text-zinc-400">
+                  <Text className="text-xs text-zinc-400 mt-0.5" numberOfLines={1}>
                     {item.city}
                     {item.zodiac_sign ? ` · ${item.zodiac_sign}` : ""}
                   </Text>
                 </View>
 
-                <View className="rounded-full bg-violet-500/15 border border-violet-500/35 px-2.5 py-1">
-                  <Sparkles size={13} color="#c4b5fd" />
+                <View className="h-8 w-8 rounded-full bg-violet-500/15 border border-violet-500/35 items-center justify-center flex-shrink-0">
+                  <Sparkles size={14} color="#c4b5fd" />
                 </View>
               </View>
 
               <View className="rounded-2xl bg-zinc-950 border border-zinc-800/80 p-3.5">
-                <Text className="text-sm text-zinc-100 leading-relaxed font-medium">
+                <Text className="text-sm text-zinc-100 leading-5 font-medium">
                   “{item.answer_text}”
                 </Text>
               </View>
@@ -287,21 +320,22 @@ export default function BlindVibeScreen() {
               <Pressable
                 onPress={() => void handleUnlock(item)}
                 disabled={unlockingId === item.user_id}
-                className="h-11 flex-row items-center justify-center gap-2 rounded-xl bg-violet-600 active:bg-violet-700"
+                style={{ minHeight: 46 }}
+                className="flex-row items-center justify-center gap-2 rounded-2xl bg-violet-600 px-4 py-2.5 active:bg-violet-700"
               >
                 {unlockingId === item.user_id ? (
                   <ActivityIndicator size="small" color="#ffffff" />
                 ) : (
                   <>
                     <Unlock size={15} color="#ffffff" />
-                    <Text className="text-xs font-black text-white">
+                    <Text className="text-xs font-black text-white" numberOfLines={1}>
                       {item.is_unlocked
                         ? isTr
                           ? "Sohbete Git"
                           : "Open Chat"
                         : isTr
-                          ? "🎭 Fotoğrafı Aç & Cevaba Yanıt Ver"
-                          : "🎭 Unlock Photo & Reply to Answer"}
+                          ? "Fotoğrafı Aç & Cevaba Yanıt Ver"
+                          : "Unlock Photo & Reply"}
                     </Text>
                   </>
                 )}

@@ -8,8 +8,8 @@ import React, {
   useState,
 } from "react";
 import { View, StyleSheet } from "react-native";
-import * as maplibregl from "maplibre-gl";
-import "maplibre-gl/dist/maplibre-gl.css";
+import L from "leaflet";
+import "leaflet/dist/leaflet.css";
 import {
   clusterPoints,
   deltaToZoom,
@@ -20,34 +20,12 @@ import { optimizeImageUrl } from "../lib/imageUrl";
 import type {
   DiscoveryMapHandle,
   DiscoveryMapProps,
+  MapCrossing,
   MapVibe,
 } from "./DiscoveryMap.types";
 
-const OPENFREEMAP_DARK_STYLE = "https://tiles.openfreemap.org/styles/dark";
-
-const FALLBACK_RASTER_DARK_STYLE: maplibregl.StyleSpecification = {
-  version: 8,
-  sources: {
-    "carto-dark": {
-      type: "raster",
-      tiles: [
-        "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
-        "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
-        "https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
-      ],
-      tileSize: 256,
-    },
-  },
-  layers: [
-    {
-      id: "carto-dark-layer",
-      type: "raster",
-      source: "carto-dark",
-      minzoom: 0,
-      maxzoom: 19,
-    },
-  ],
-};
+const CARTO_DARK_TILES =
+  "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png";
 
 function escapeHtml(text: string): string {
   return text
@@ -73,8 +51,29 @@ function getEmojiForVibe(vibe: MapVibe): string {
   return (vibe.category && map[vibe.category]) || "🔥";
 }
 
+function injectMapStylesOnce() {
+  if (typeof document === "undefined") return;
+  if (document.getElementById("dambul-leaflet-styles")) return;
+  const style = document.createElement("style");
+  style.id = "dambul-leaflet-styles";
+  style.textContent = `
+    .leaflet-container { background: #09090b !important; font-family: system-ui, -apple-system, sans-serif; }
+    .leaflet-control-attribution, .leaflet-control-zoom { display: none !important; }
+    .dm-leaflet-icon { background: transparent !important; border: none !important; }
+    @keyframes dmCrossPulse {
+      0% { transform: scale(0.92); box-shadow: 0 0 0 0 rgba(255, 0, 127, 0.65); }
+      70% { transform: scale(1.04); box-shadow: 0 0 0 12px rgba(255, 0, 127, 0); }
+      100% { transform: scale(0.92); box-shadow: 0 0 0 0 rgba(255, 0, 127, 0); }
+    }
+    .dm-cross-marker {
+      animation: dmCrossPulse 2.4s infinite ease-in-out;
+    }
+  `;
+  document.head.appendChild(style);
+}
+
 type StoredMarker = {
-  marker: maplibregl.Marker;
+  marker: L.Marker;
   sig: string;
 };
 
@@ -86,29 +85,32 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
       initialZoom,
       users,
       vibes,
+      crossings = [],
       destinationMarker,
       pickedSpot,
       onUserPress,
       onVibePress,
+      onCrossingPress,
       onBoundsChange,
       onMapPress,
     },
     ref
   ) {
     const containerRef = useRef<HTMLDivElement | null>(null);
-    const mapInstanceRef = useRef<maplibregl.Map | null>(null);
+    const mapInstanceRef = useRef<L.Map | null>(null);
     const markersRef = useRef<Map<string, StoredMarker>>(new Map());
     const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const lastEmittedRef = useRef<MapBounds | null>(null);
-    const usedFallbackRef = useRef(false);
     const [bounds, setBounds] = useState<MapBounds | null>(null);
 
     const onUserPressRef = useRef(onUserPress);
     const onVibePressRef = useRef(onVibePress);
+    const onCrossingPressRef = useRef(onCrossingPress);
     const onBoundsChangeRef = useRef(onBoundsChange);
     const onMapPressRef = useRef(onMapPress);
     onUserPressRef.current = onUserPress;
     onVibePressRef.current = onVibePress;
+    onCrossingPressRef.current = onCrossingPress;
     onBoundsChangeRef.current = onBoundsChange;
     onMapPressRef.current = onMapPress;
 
@@ -137,7 +139,7 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
     }, []);
 
     const syncBoundsFromMap = useCallback(
-      (map: maplibregl.Map, immediate = false) => {
+      (map: L.Map, immediate = false) => {
         const b = map.getBounds();
         const sw = b.getSouthWest();
         const ne = b.getNorthEast();
@@ -159,44 +161,33 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
       const el = containerRef.current;
       if (!el || mapInstanceRef.current) return;
 
-      const map = new maplibregl.Map({
-        container: el,
-        style: OPENFREEMAP_DARK_STYLE,
-        center: [initialLng, initialLat],
+      injectMapStylesOnce();
+
+      const map = L.map(el, {
+        center: [initialLat, initialLng],
         zoom: Math.max(3, Math.min(18, initialZoom)),
         minZoom: 3,
         maxZoom: 18,
-        pitchWithRotate: false,
-        dragRotate: false,
-        touchPitch: false,
-        maxPitch: 0,
+        zoomControl: false,
         attributionControl: false,
-        fadeDuration: 0,
-        renderWorldCopies: false,
-        maxTileCacheSize: 40,
-        pixelRatio: Math.min(typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1, 1.75),
+        worldCopyJump: false,
       });
 
-      map.on("error", () => {
-        if (!usedFallbackRef.current) {
-          usedFallbackRef.current = true;
-          try {
-            map.setStyle(FALLBACK_RASTER_DARK_STYLE);
-          } catch {
-            /* ignore */
-          }
-        }
-      });
+      L.tileLayer(CARTO_DARK_TILES, {
+        subdomains: "abcd",
+        maxZoom: 19,
+        detectRetina: true,
+      }).addTo(map);
 
       mapInstanceRef.current = map;
       syncBoundsFromMap(map, true);
 
       map.on("moveend", () => syncBoundsFromMap(map, false));
       map.on("zoomend", () => syncBoundsFromMap(map, false));
-      map.on("click", (e: maplibregl.MapMouseEvent) => {
-        const target = e.originalEvent?.target as HTMLElement | null;
-        if (target && target.closest("[data-dambull-pin='1']")) return;
-        onMapPressRef.current?.({ lat: e.lngLat.lat, lng: e.lngLat.lng });
+      map.on("click", (e: L.LeafletMouseEvent) => {
+        const origTarget = (e.originalEvent?.target as HTMLElement | null) || null;
+        if (origTarget && origTarget.closest("[data-dambull-pin='1']")) return;
+        onMapPressRef.current?.({ lat: e.latlng.lat, lng: e.latlng.lng });
       });
 
       return () => {
@@ -215,7 +206,7 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
     useEffect(() => {
       if (mapInstanceRef.current && appliedZoomRef.current !== initialZoom) {
         appliedZoomRef.current = initialZoom;
-        mapInstanceRef.current.setZoom(initialZoom);
+        mapInstanceRef.current.setZoom(Math.max(3, Math.min(18, initialZoom)));
       }
     }, [initialZoom]);
 
@@ -226,10 +217,8 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
           const map = mapInstanceRef.current;
           if (!map) return;
           const zoom = opts?.zoom ?? (opts?.delta ? deltaToZoom(opts.delta) : 13);
-          map.easeTo({
-            center: [lng, lat],
-            zoom: Math.max(3, Math.min(18, zoom)),
-            duration: 450,
+          map.flyTo([lat, lng], Math.max(3, Math.min(18, zoom)), {
+            duration: 0.55,
           });
         },
       }),
@@ -248,148 +237,204 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
       return filtered.slice(0, maxCount);
     }, [vibes, bounds]);
 
-    // Diffed marker updates (zero DOM thrash, zero image flicker while panning)
+    const visibleCrossings = useMemo(() => {
+      return crossings
+        .filter(
+          (c): c is MapCrossing & { last_lat: number; last_lng: number } =>
+            c.last_lat != null &&
+            c.last_lng != null &&
+            Number.isFinite(c.last_lat) &&
+            Number.isFinite(c.last_lng)
+        )
+        .slice(0, 24);
+    }, [crossings]);
+
     useEffect(() => {
       const map = mapInstanceRef.current;
       if (!map) return;
 
-      const store = markersRef.current;
       const nextKeys = new Set<string>();
 
-      const upsertMarker = (
+      const upsert = (
         key: string,
-        lng: number,
         lat: number,
+        lng: number,
         sig: string,
-        buildEl: () => HTMLElement
+        size: [number, number],
+        html: string,
+        zIndexOffset: number,
+        onClick: () => void
       ) => {
         nextKeys.add(key);
-        const existing = store.get(key);
-        if (existing && existing.sig === sig) {
-          existing.marker.setLngLat([lng, lat]);
+        const existing = markersRef.current.get(key);
+        if (existing) {
+          existing.marker.setLatLng([lat, lng]);
+          if (existing.sig !== sig) {
+            existing.marker.setIcon(
+              L.divIcon({
+                className: "dm-leaflet-icon",
+                html,
+                iconSize: size,
+                iconAnchor: [size[0] / 2, size[1] / 2],
+              })
+            );
+            existing.sig = sig;
+          }
           return;
         }
-        if (existing) {
-          existing.marker.remove();
-          store.delete(key);
-        }
-        const el = buildEl();
-        el.setAttribute("data-dambull-pin", "1");
-        const marker = new maplibregl.Marker({ element: el, anchor: "center" })
-          .setLngLat([lng, lat])
-          .addTo(map);
-        store.set(key, { marker, sig });
+
+        const icon = L.divIcon({
+          className: "dm-leaflet-icon",
+          html,
+          iconSize: size,
+          iconAnchor: [size[0] / 2, size[1] / 2],
+        });
+
+        const marker = L.marker([lat, lng], {
+          icon,
+          zIndexOffset,
+          interactive: true,
+        }).addTo(map);
+
+        marker.on("click", (ev) => {
+          L.DomEvent.stopPropagation(ev);
+          onClick();
+        });
+
+        markersRef.current.set(key, { marker, sig });
       };
 
-      for (const entry of clusteredUsers) {
-        if (entry.kind === "single") {
-          const u = entry.item;
-          const borderColor = u.is_verified ? "#38bdf8" : "#FF007F";
-          const thumb = optimizeImageUrl(u.avatar_url, "pin") || "";
-          const sig = `u:${u.id}:${thumb}:${borderColor}`;
-          upsertMarker(`user-${u.id}`, u.lng, u.lat, sig, () => {
-            const wrap = document.createElement("div");
-            wrap.style.cssText = `width:48px;height:48px;border-radius:24px;overflow:hidden;border:2.5px solid ${borderColor};background:#18181b;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 3px 10px rgba(0,0,0,0.45);`;
-            wrap.innerHTML = thumb
-              ? `<img src="${escapeHtml(thumb)}" width="44" height="44" style="width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;" loading="lazy" decoding="async" />`
-              : `<span style="color:#fff;font-weight:900;font-size:17px;pointer-events:none;">${escapeHtml((u.name || "?").slice(0, 1))}</span>`;
-            wrap.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              onUserPressRef.current(u.id);
-            });
-            return wrap;
+      // 1) User / Cluster markers
+      for (const item of clusteredUsers) {
+        if (item.kind === "single") {
+          const u = item.item;
+          const key = `u:${u.id}`;
+          const imgUrl = optimizeImageUrl(u.avatar_url, "pin");
+          const sig = `u:${u.id}:${imgUrl || ""}:${u.is_verified ? 1 : 0}`;
+          const border = u.is_verified ? "#38bdf8" : "#FF007F";
+          const inner = imgUrl
+            ? `<img src="${escapeHtml(imgUrl)}" alt="" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;" />`
+            : `<span style="color:#fff;font-weight:900;font-size:17px;">${escapeHtml(
+                (u.name || "U").slice(0, 1).toUpperCase()
+              )}</span>`;
+          const html = `<div data-dambull-pin="1" style="width:46px;height:46px;border-radius:50%;overflow:hidden;border:2.5px solid ${border};background:#18181b;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 3px 12px rgba(0,0,0,0.55);box-sizing:border-box;">${inner}</div>`;
+          upsert(key, u.lat, u.lng, sig, [46, 46], html, 100, () => {
+            onUserPressRef.current(u.id);
           });
         } else {
-          const preview = optimizeImageUrl(entry.items[0]?.avatar_url, "pin") || "";
-          const sig = `c:${entry.count}:${preview}`;
-          upsertMarker(entry.id, entry.lng, entry.lat, sig, () => {
-            const wrap = document.createElement("div");
-            wrap.style.cssText =
-              "position:relative;width:48px;height:48px;border-radius:24px;overflow:hidden;background:#1e1b2e;border:2px solid #FF007F;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 3px 10px rgba(0,0,0,0.45);";
-            const bg = preview
-              ? `<img src="${escapeHtml(preview)}" width="44" height="44" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.35;pointer-events:none;" loading="lazy" decoding="async" />`
-              : "";
-            wrap.innerHTML = `${bg}<span style="position:relative;z-index:2;color:#fff;font-weight:900;font-size:12px;pointer-events:none;">+${entry.count}</span>`;
-            wrap.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              const nextZoom = Math.min(15.5, map.getZoom() + 2);
-              map.easeTo({ center: [entry.lng, entry.lat], zoom: nextZoom, duration: 350 });
-            });
-            return wrap;
+          const key = `c:${item.id}`;
+          const cover = optimizeImageUrl(item.items[0]?.avatar_url, "pin");
+          const sig = `c:${item.count}:${cover || ""}`;
+          const bgImg = cover
+            ? `<img src="${escapeHtml(cover)}" alt="" loading="lazy" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.35;pointer-events:none;" />`
+            : "";
+          const html = `<div data-dambull-pin="1" style="position:relative;width:46px;height:46px;border-radius:50%;overflow:hidden;border:2px solid #FF007F;background:#1e1b2e;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 3px 12px rgba(0,0,0,0.55);box-sizing:border-box;">${bgImg}<span style="position:relative;z-index:2;color:#fff;font-weight:900;font-size:12px;">+${item.count}</span></div>`;
+          upsert(key, item.lat, item.lng, sig, [46, 46], html, 120, () => {
+            const nextZoom = Math.min(16, (map.getZoom() || 11) + 2);
+            map.flyTo([item.lat, item.lng], nextZoom, { duration: 0.45 });
           });
         }
       }
 
-      // Emoji Drops on Map (tap to open live emoji chat right on the map!)
-      for (const vibe of visibleVibes) {
-        const emoji = getEmojiForVibe(vibe);
-        const msgCount = vibe.message_count || 0;
-        const sig = `e:${vibe.id}:${emoji}:${msgCount}`;
-        upsertMarker(`vibe-${vibe.id}`, vibe.lng, vibe.lat, sig, () => {
-          const wrap = document.createElement("div");
-          wrap.style.cssText =
-            "position:relative;display:flex;align-items:center;justify-content:center;width:46px;height:46px;border-radius:23px;background:rgba(15,15,22,0.94);border:2px solid #34d399;box-shadow:0 4px 14px rgba(16,185,129,0.35);cursor:pointer;";
-          const badge =
-            msgCount > 0
-              ? `<span style="position:absolute;top:-5px;right:-6px;min-width:19px;height:19px;padding:0 5px;border-radius:999px;background:#FF007F;border:2px solid #09090b;color:#fff;font-size:10px;font-weight:900;display:flex;align-items:center;justify-content:center;pointer-events:none;">${msgCount > 99 ? "99+" : msgCount}</span>`
-              : "";
-          wrap.innerHTML = `<span style="font-size:23px;line-height:1;pointer-events:none;">${escapeHtml(emoji)}</span>${badge}`;
-          wrap.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            onVibePressRef.current(vibe.id);
-          });
-          return wrap;
+      // 2) Crossed Paths ("X" marker)
+      for (const c of visibleCrossings) {
+        const key = `x:${c.id}`;
+        const thumb = optimizeImageUrl(c.user.avatar_url, "pin");
+        const placeShort = (c.last_location_name || c.user.city || "").split(",").pop()?.trim() || "";
+        const sig = `x:${c.id}:${c.crossing_count}:${placeShort}:${thumb || ""}`;
+        const avatarBadge = thumb
+          ? `<img src="${escapeHtml(thumb)}" alt="" style="position:absolute;bottom:-4px;right:-4px;width:20px;height:20px;border-radius:50%;object-fit:cover;border:1.5px solid #09090b;pointer-events:none;" />`
+          : "";
+        const html = `<div data-dambull-pin="1" class="dm-cross-marker" style="position:relative;width:42px;height:42px;border-radius:14px;background:linear-gradient(135deg,#FF007F 0%,#f97316 100%);border:2px solid #fff;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 16px rgba(255,0,127,0.55);box-sizing:border-box;">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+          <span style="position:absolute;top:-7px;left:-7px;min-width:19px;height:19px;padding:0 4px;border-radius:999px;background:#09090b;border:1.5px solid #fbbf24;color:#fde68a;font-size:9px;font-weight:900;display:flex;align-items:center;justify-content:center;pointer-events:none;">${c.crossing_count}x</span>
+          ${avatarBadge}
+        </div>`;
+        upsert(key, c.last_lat, c.last_lng, sig, [42, 42], html, 260, () => {
+          onCrossingPressRef.current?.(c);
         });
       }
 
+      // 3) Vibe Emoji markers
+      for (const v of visibleVibes) {
+        const key = `v:${v.id}`;
+        const emoji = getEmojiForVibe(v);
+        const count = v.message_count ?? 0;
+        const sig = `v:${v.id}:${emoji}:${count}`;
+        const badge =
+          count > 0
+            ? `<span style="position:absolute;top:-5px;right:-6px;min-width:19px;height:19px;padding:0 5px;border-radius:999px;background:#FF007F;border:2px solid #09090b;color:#fff;font-size:10px;font-weight:900;display:flex;align-items:center;justify-content:center;box-sizing:border-box;pointer-events:none;">${
+                count > 99 ? "99+" : count
+              }</span>`
+            : "";
+        const html = `<div data-dambull-pin="1" style="position:relative;width:44px;height:44px;border-radius:50%;background:rgba(15,15,22,0.94);border:2px solid #34d399;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 14px rgba(16,185,129,0.4);box-sizing:border-box;"><span style="font-size:22px;line-height:1;pointer-events:none;">${escapeHtml(
+          emoji
+        )}</span>${badge}</div>`;
+        upsert(key, v.lat, v.lng, sig, [44, 44], html, 200, () => {
+          onVibePressRef.current(v.id);
+        });
+      }
+
+      // 4) Destination marker
       if (destinationMarker) {
-        const sig = `dest:${destinationMarker.title}`;
-        upsertMarker(
-          "destination-pin",
-          destinationMarker.longitude,
+        const key = "dest";
+        const sig = `d:${destinationMarker.title}:${destinationMarker.latitude}:${destinationMarker.longitude}`;
+        const html = `<div data-dambull-pin="1" style="display:inline-flex;align-items:center;justify-content:center;background:#FF007F;border:2px solid #fff;border-radius:999px;padding:4px 11px;color:#fff;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,0.45);">📍 ${escapeHtml(
+          destinationMarker.title
+        )}</div>`;
+        upsert(
+          key,
           destinationMarker.latitude,
+          destinationMarker.longitude,
           sig,
-          () => {
-            const wrap = document.createElement("div");
-            wrap.style.cssText =
-              "display:inline-flex;align-items:center;justify-content:center;background:#FF007F;border:2px solid #fff;border-radius:999px;padding:4px 11px;color:#fff;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,0.45);";
-            wrap.textContent = `📍 ${destinationMarker.title}`;
-            return wrap;
-          }
+          [120, 28],
+          html,
+          300,
+          () => {}
         );
       }
 
+      // 5) Picked spot for new vibe
       if (pickedSpot) {
-        const spotEmoji = pickedSpot.emoji || "📍";
-        const sig = `spot:${spotEmoji}`;
-        upsertMarker("picked-spot", pickedSpot.lng, pickedSpot.lat, sig, () => {
-          const wrap = document.createElement("div");
-          wrap.style.cssText =
-            "width:44px;height:44px;border-radius:22px;background:rgba(16,185,129,0.28);border:2.5px solid #34d399;display:flex;align-items:center;justify-content:center;font-size:22px;box-shadow:0 0 14px rgba(52,211,153,0.45);";
-          wrap.textContent = spotEmoji;
-          return wrap;
-        });
+        const key = "picked";
+        const emoji = pickedSpot.emoji || "📍";
+        const sig = `p:${pickedSpot.lat}:${pickedSpot.lng}:${emoji}`;
+        const html = `<div data-dambull-pin="1" style="width:44px;height:44px;border-radius:50%;background:rgba(16,185,129,0.28);border:2.5px solid #34d399;display:flex;align-items:center;justify-content:center;font-size:22px;box-shadow:0 0 14px rgba(52,211,153,0.45);">${escapeHtml(
+          emoji
+        )}</div>`;
+        upsert(key, pickedSpot.lat, pickedSpot.lng, sig, [44, 44], html, 320, () => {});
       }
 
-      for (const [key, item] of store.entries()) {
-        if (!nextKeys.has(key)) {
-          item.marker.remove();
-          store.delete(key);
+      for (const [k, stored] of markersRef.current.entries()) {
+        if (!nextKeys.has(k)) {
+          stored.marker.remove();
+          markersRef.current.delete(k);
         }
       }
-    }, [clusteredUsers, visibleVibes, destinationMarker, pickedSpot]);
+    }, [clusteredUsers, visibleVibes, visibleCrossings, destinationMarker, pickedSpot]);
 
     return (
-      <View style={[StyleSheet.absoluteFill, { backgroundColor: "#09090b" }]}>
-        <div
-          ref={containerRef}
-          style={{
-            width: "100%",
-            height: "100%",
-            backgroundColor: "#09090b",
-          }}
-        />
+      <View style={styles.root}>
+        <div ref={containerRef} style={webContainerStyle} />
       </View>
     );
   }
 );
+
+const webContainerStyle: React.CSSProperties = {
+  width: "100%",
+  height: "100%",
+  backgroundColor: "#09090b",
+};
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    width: "100%",
+    height: "100%",
+    backgroundColor: "#09090b",
+  },
+});

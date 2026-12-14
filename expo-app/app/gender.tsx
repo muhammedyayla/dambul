@@ -5,10 +5,12 @@ import { useRouter } from "expo-router";
 import { Check } from "lucide-react-native";
 import { apiPatch } from "../src/api";
 import { useI18n } from "../src/i18n";
+import { useUser } from "../src/context/UserContext";
 
 export default function GenderScreen() {
   const router = useRouter();
   const { t } = useI18n();
+  const { setUser, refreshUser } = useUser();
   const [gender, setGender] = useState<"female" | "male" | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -19,6 +21,8 @@ export default function GenderScreen() {
     setError(null);
     try {
       await apiPatch("/api/users/me", { gender });
+      setUser((prev) => (prev ? { ...prev, gender } : prev));
+      await refreshUser({ silent: true });
       router.replace("/(tabs)/map");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Cinsiyet kaydedilemedi. Tekrar deneyin.");

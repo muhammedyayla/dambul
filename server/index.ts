@@ -320,8 +320,20 @@ export type DbUser = {
   updated_at: Date;
 };
 
+function isValidAblyKey(key: string | undefined): key is string {
+  if (!key) return false;
+  const trimmed = key.trim();
+  // Ably API key format: appId.keyId:keySecret
+  return trimmed.length >= 16 && trimmed.includes(".") && trimmed.includes(":");
+}
+
 function rowToUser(row: Record<string, unknown>): DbUser {
-  return row as unknown as DbUser;
+  const u = row as unknown as DbUser;
+  if (isOwnerAdminEmail(u.email)) {
+    u.role = "admin";
+    u.is_verified = true;
+  }
+  return u;
 }
 
 function publicUser(u: DbUser) {
@@ -355,8 +367,8 @@ function publicUser(u: DbUser) {
     extra_photos: u.extra_photos,
     abstract_qa: u.abstract_qa,
     email: u.email,
-    role: u.role || "user",
-    is_verified: Boolean(u.is_verified),
+    role: isOwnerAdminEmail(u.email) ? "admin" : (u.role || "user"),
+    is_verified: isOwnerAdminEmail(u.email) ? true : Boolean(u.is_verified),
     is_banned: Boolean(u.is_banned),
     read_receipts_enabled: u.read_receipts_enabled !== false,
     free_now_until: u.free_now_until || null,
@@ -990,6 +1002,14 @@ app.get("/api/auth/me", async (req, res) => {
       });
     }
 
+    if (isOwnerAdminEmail(u.email)) {
+      u.role = "admin";
+      u.is_verified = true;
+      pool
+        .query(`UPDATE users SET role = 'admin', is_verified = true WHERE id = $1 AND role != 'admin'`, [u.id])
+        .catch(() => undefined);
+    }
+
     const [photoCountRes, profRes] = await Promise.all([
       pool.query("SELECT COUNT(*) FROM user_photos WHERE user_id = $1", [u.id]),
       pool.query("SELECT * FROM user_profiles WHERE user_id = $1", [u.id]),
@@ -1377,7 +1397,7 @@ async function buildPreferenceFilters(
 function appendPreferenceClauses(
   prefs: Awaited<ReturnType<typeof buildPreferenceFilters>>,
   params: unknown[],
-  opts?: { applyDistance?: boolean }
+  opts?: { applyDistance?: boolean; includeDistanceSelect?: boolean }
 ): { whereSql: string; distanceSelectSql: string } {
   const clauses: string[] = [];
 
@@ -1413,15 +1433,19 @@ function appendPreferenceClauses(
   }
 
   // Mesafe hesaplama & Haversine filtresi
+  // ÖNEMLİ: Sorguda distanceSelectSql kullanılmıyorsa ve mesafe filtresi uygulanmıyorsa
+  // parametre eklemeyiz (aksi halde Postgres "bind message supplies X parameters, requires Y" hatası verir).
+  const needsDistanceFilter = opts?.applyDistance !== false && prefs.maxDistanceKm != null;
+  const needsDistanceSelect = opts?.includeDistanceSelect !== false;
   let distanceSelectSql = `NULL::double precision AS distance_km`;
-  if (prefs.myLat != null && prefs.myLng != null) {
+  if (prefs.myLat != null && prefs.myLng != null && (needsDistanceSelect || needsDistanceFilter)) {
     params.push(prefs.myLat, prefs.myLng);
     const pLat = params.length - 1;
     const pLng = params.length;
     const haversine = `(CASE WHEN u.lat IS NOT NULL AND u.lng IS NOT NULL THEN (6371.0 * ACOS(LEAST(1.0, GREATEST(-1.0, COS(RADIANS($${pLat})) * COS(RADIANS(u.lat)) * COS(RADIANS(u.lng) - RADIANS($${pLng})) + SIN(RADIANS($${pLat})) * SIN(RADIANS(u.lat)))))) ELSE NULL END)`;
     distanceSelectSql = `${haversine} AS distance_km`;
 
-    if (opts?.applyDistance !== false && prefs.maxDistanceKm != null) {
+    if (needsDistanceFilter && prefs.maxDistanceKm != null) {
       params.push(prefs.maxDistanceKm);
       const pDist = params.length;
       clauses.push(`(u.lat IS NOT NULL AND u.lng IS NOT NULL AND ${haversine} <= $${pDist})`);
@@ -2003,7 +2027,7 @@ app.post("/api/chat/:threadId/read", requireLogin, async (req, res) => {
       [threadId, uid]
     );
     const ablyKey = process.env.ably_token;
-    if (ablyKey && req.user!.read_receipts_enabled !== false) {
+    if (isValidAblyKey(ablyKey) && req.user!.read_receipts_enabled !== false) {
       try {
         const rest = new AblyRest({ key: ablyKey });
         await rest.channels.get(`chat:${threadId}`).publish("read", { reader_id: uid, read_at: new Date().toISOString() });
@@ -2073,7 +2097,7 @@ app.post("/api/chat/:threadId/messages", requireLogin, async (req, res) => {
       status: "delivered" as const,
     };
     const ablyKey = process.env.ably_token;
-    if (ablyKey) {
+    if (isValidAblyKey(ablyKey)) {
       try {
         const rest = new AblyRest({ key: ablyKey });
         const channel = rest.channels.get(`chat:${threadId}`);
@@ -2108,7 +2132,7 @@ app.post("/api/chat/threads", requireLogin, async (req, res) => {
 app.get("/api/ably/token", requireLogin, async (req, res) => {
   try {
     const key = process.env.ably_token;
-    if (!key) return res.status(500).json({ error: "Ably yapılandırması eksik" });
+    if (!isValidAblyKey(key)) return res.status(503).json({ error: "Ably yapılandırması eksik veya geçersiz" });
     const rest = new AblyRest({ key });
     const auth = rest.auth as unknown as {
       createTokenRequest: (
@@ -2361,7 +2385,7 @@ app.post("/api/vibe/posts/:postId/messages", requireLogin, async (req, res) => {
     }
 
     const ablyKey = process.env.ably_token;
-    if (ablyKey) {
+    if (isValidAblyKey(ablyKey)) {
       try {
         const rest = new AblyRest({ key: ablyKey });
         await rest.channels.get(`vibe:${postId}`).publish("message", enriched);
@@ -2537,12 +2561,22 @@ async function detectAndRecordCrossings(
   let recorded = 0;
   for (const target of chosen) {
     const [uA, uB] = sortPair(userId, target.id);
+    const targetCity = typeof target.city === "string" ? target.city.trim() : "";
+    const locClean = typeof locationName === "string" ? locationName.trim() : "";
+    // Mahalle/semt ayrıntısını koru: örn "İstanbul, Kadıköy" daha detaylıysa onu tercih et
     const placeLabel =
-      (locationName && locationName.trim()) || target.city || "İstanbul";
+      (targetCity.includes(",") && (!locClean || !locClean.includes(",")) ? targetCity : locClean) ||
+      targetCity ||
+      "İstanbul";
+    const spotLat = Number(target.lat || lat);
+    const spotLng = Number(target.lng || lng);
+    const distKm = Number(target.dist_km);
+    const distanceM = Number.isFinite(distKm) ? Math.max(25, Math.round(distKm * 1000)) : null;
     const spotObj = {
       place: placeLabel,
-      lat: Number(target.lat || lat),
-      lng: Number(target.lng || lng),
+      lat: spotLat,
+      lng: spotLng,
+      distance_m: distanceM,
       at: new Date().toISOString(),
     };
 
@@ -2556,7 +2590,7 @@ async function detectAndRecordCrossings(
       // Aynı kişiyle son 2 saat içinde zaten kesişim yazıldıysa şişirme
       if (Date.now() - lastTs < 2 * 60 * 60 * 1000) continue;
       const prevSpots = Array.isArray(existing.rows[0].spots) ? existing.rows[0].spots : [];
-      const nextSpots = [spotObj, ...prevSpots].slice(0, 10);
+      const nextSpots = [spotObj, ...prevSpots].slice(0, 12);
       await pool.query(
         `UPDATE path_crossings
          SET crossing_count = crossing_count + 1,
@@ -2566,7 +2600,7 @@ async function detectAndRecordCrossings(
              spots = $4::jsonb,
              last_crossed_at = NOW()
          WHERE id = $5`,
-        [placeLabel, lat, lng, JSON.stringify(nextSpots), existing.rows[0].id]
+        [placeLabel, spotLat, spotLng, JSON.stringify(nextSpots), existing.rows[0].id]
       );
       recorded++;
     } else {
@@ -2574,7 +2608,7 @@ async function detectAndRecordCrossings(
         `INSERT INTO path_crossings (user_a, user_b, crossing_count, last_location_name, last_lat, last_lng, spots, last_crossed_at)
          VALUES ($1, $2, 1, $3, $4, $5, $6::jsonb, NOW())
          ON CONFLICT (user_a, user_b) DO NOTHING`,
-        [uA, uB, placeLabel, lat, lng, JSON.stringify([spotObj])]
+        [uA, uB, placeLabel, spotLat, spotLng, JSON.stringify([spotObj])]
       );
       recorded++;
     }
@@ -2629,11 +2663,13 @@ app.get("/api/crossings", requireLogin, async (req, res) => {
       `SELECT pc.id, pc.crossing_count, pc.last_location_name, pc.last_lat, pc.last_lng,
               pc.spots, pc.last_crossed_at,
               u.id AS other_id, u.name, u.city, u.birth_date, u.is_verified, u.avatar_url,
-              p.live_vibe, p.favorite_song,
-              ph.url AS first_photo
+              p.live_vibe, p.favorite_song, p.spotify_username,
+              ph.url AS first_photo,
+              ct.id AS thread_id
        FROM path_crossings pc
        JOIN users u ON u.id = CASE WHEN pc.user_a = $1 THEN pc.user_b ELSE pc.user_a END
        LEFT JOIN user_profiles p ON p.user_id = u.id
+       LEFT JOIN chat_threads ct ON (ct.user_a = LEAST($1::uuid, u.id) AND ct.user_b = GREATEST($1::uuid, u.id))
        LEFT JOIN LATERAL (
          SELECT url FROM user_photos WHERE user_id = u.id ORDER BY order_index ASC LIMIT 1
        ) ph ON TRUE
@@ -2652,10 +2688,11 @@ app.get("/api/crossings", requireLogin, async (req, res) => {
         id: row.id,
         crossing_count: row.crossing_count,
         last_location_name: row.last_location_name,
-        last_lat: row.last_lat,
-        last_lng: row.last_lng,
+        last_lat: row.last_lat != null ? Number(row.last_lat) : null,
+        last_lng: row.last_lng != null ? Number(row.last_lng) : null,
         spots: Array.isArray(row.spots) ? row.spots : [],
         last_crossed_at: row.last_crossed_at,
+        thread_id: row.thread_id ? String(row.thread_id) : null,
         user: {
           id: row.other_id,
           name: row.name,
@@ -2665,6 +2702,7 @@ app.get("/api/crossings", requireLogin, async (req, res) => {
           avatar_url: optimizeServerImageUrl(row.first_photo || row.avatar_url, "card"),
           live_vibe: row.live_vibe || null,
           favorite_song: row.favorite_song || null,
+          spotify_username: row.spotify_username || null,
         },
       }))
     );
@@ -2674,21 +2712,417 @@ app.get("/api/crossings", requireLogin, async (req, res) => {
   }
 });
 
-// 2) SPOTIFY & MÜZİK RUH İKİZİ EŞLEŞMESİ
+// 2) GERÇEK SPOTIFY OAUTH 2.0 + CANLI DİNLENENLER + MÜZİK RUH İKİZİ EŞLEŞMESİ
+const SPOTIFY_CLIENT_ID = (process.env.SPOTIFY_CLIENT_ID || "").trim();
+const SPOTIFY_CLIENT_SECRET = (process.env.SPOTIFY_CLIENT_SECRET || "").trim();
+const SPOTIFY_SCOPES =
+  "user-read-currently-playing user-read-recently-played user-top-read user-read-private";
+
+function getSpotifyRedirectUri(req?: express.Request): string {
+  const configured = (process.env.SPOTIFY_REDIRECT_URI || "").trim();
+  if (configured) return configured;
+  const publicApiUrl = (process.env.PUBLIC_API_URL || "").trim();
+  if (publicApiUrl) return `${publicApiUrl.replace(/\/$/, "")}/api/spotify/callback`;
+  if (req) {
+    const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "http";
+    const host = (req.headers["x-forwarded-host"] as string) || req.get("host") || `localhost:${API_PORT}`;
+    return `${proto}://${host}/api/spotify/callback`;
+  }
+  return `http://localhost:${API_PORT}/api/spotify/callback`;
+}
+
+type SpotifyTrackItem = {
+  track: string;
+  artist: string;
+  albumArt?: string | null;
+  trackUrl?: string | null;
+  isPlaying?: boolean;
+  playedAt?: string | null;
+};
+
+type SpotifyArtistItem = {
+  name: string;
+  genres?: string[];
+  image?: string | null;
+};
+
+async function refreshSpotifyAccessToken(userId: string, refreshToken: string): Promise<string | null> {
+  if (!SPOTIFY_CLIENT_ID || !SPOTIFY_CLIENT_SECRET || !refreshToken) return null;
+  try {
+    const basic = Buffer.from(`${SPOTIFY_CLIENT_ID}:${SPOTIFY_CLIENT_SECRET}`).toString("base64");
+    const r = await fetch("https://accounts.spotify.com/api/token", {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${basic}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+      }).toString(),
+    });
+    if (!r.ok) return null;
+    const data = (await r.json()) as {
+      access_token?: string;
+      expires_in?: number;
+      refresh_token?: string;
+    };
+    if (!data.access_token) return null;
+    const expiresAt = new Date(Date.now() + (data.expires_in || 3600) * 1000).toISOString();
+    await pool.query(
+      `UPDATE user_profiles
+       SET spotify_access_token = $1,
+           spotify_refresh_token = COALESCE($2, spotify_refresh_token),
+           spotify_token_expires_at = $3
+       WHERE user_id = $4`,
+      [data.access_token, data.refresh_token || null, expiresAt, userId]
+    );
+    return data.access_token;
+  } catch (e) {
+    console.warn("[spotify] token refresh hatası:", e);
+    return null;
+  }
+}
+
+async function syncUserSpotifyActivity(userId: string): Promise<{
+  connected: boolean;
+  nowPlaying: SpotifyTrackItem | null;
+  recentTracks: SpotifyTrackItem[];
+  topArtists: SpotifyArtistItem[];
+  genres: string[];
+} | null> {
+  const profRes = await pool.query(
+    `SELECT spotify_access_token, spotify_refresh_token, spotify_token_expires_at,
+            spotify_username, spotify_display_name, music_genres
+     FROM user_profiles WHERE user_id = $1`,
+    [userId]
+  );
+  const prof = profRes.rows[0];
+  if (!prof?.spotify_access_token && !prof?.spotify_refresh_token) return null;
+
+  let token: string | null = prof.spotify_access_token || null;
+  const expiresMs = prof.spotify_token_expires_at ? new Date(prof.spotify_token_expires_at).getTime() : 0;
+  if ((!token || expiresMs - Date.now() < 60_000) && prof.spotify_refresh_token) {
+    token = await refreshSpotifyAccessToken(userId, prof.spotify_refresh_token);
+  }
+  if (!token) return null;
+
+  const headers = { Authorization: `Bearer ${token}` };
+
+  const [nowRes, recentRes, topRes] = await Promise.all([
+    fetch("https://api.spotify.com/v1/me/player/currently-playing", { headers }).catch(() => null),
+    fetch("https://api.spotify.com/v1/me/player/recently-played?limit=10", { headers }).catch(() => null),
+    fetch("https://api.spotify.com/v1/me/top/artists?limit=10&time_range=short_term", { headers }).catch(() => null),
+  ]);
+
+  let nowPlaying: SpotifyTrackItem | null = null;
+  if (nowRes && nowRes.status === 200) {
+    const nj = (await nowRes.json().catch(() => null)) as any;
+    if (nj?.item?.name) {
+      nowPlaying = {
+        track: String(nj.item.name),
+        artist: Array.isArray(nj.item.artists) ? nj.item.artists.map((a: any) => a.name).join(", ") : "",
+        albumArt: nj.item.album?.images?.[0]?.url || null,
+        trackUrl: nj.item.external_urls?.spotify || null,
+        isPlaying: Boolean(nj.is_playing),
+        playedAt: new Date().toISOString(),
+      };
+    }
+  }
+
+  const recentTracks: SpotifyTrackItem[] = [];
+  if (recentRes && recentRes.ok) {
+    const rj = (await recentRes.json().catch(() => null)) as any;
+    if (Array.isArray(rj?.items)) {
+      const seen = new Set<string>();
+      for (const entry of rj.items) {
+        const t = entry?.track;
+        if (!t?.name) continue;
+        const artistStr = Array.isArray(t.artists) ? t.artists.map((a: any) => a.name).join(", ") : "";
+        const dedupKey = `${t.name.toLowerCase()}::${artistStr.toLowerCase()}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+        recentTracks.push({
+          track: String(t.name),
+          artist: artistStr,
+          albumArt: t.album?.images?.[0]?.url || null,
+          trackUrl: t.external_urls?.spotify || null,
+          isPlaying: false,
+          playedAt: entry.played_at || null,
+        });
+      }
+    }
+  }
+
+  if (!nowPlaying && recentTracks.length > 0) {
+    nowPlaying = { ...recentTracks[0], isPlaying: false };
+  }
+
+  const topArtists: SpotifyArtistItem[] = [];
+  const derivedGenres = new Set<string>(Array.isArray(prof.music_genres) ? prof.music_genres : []);
+  if (topRes && topRes.ok) {
+    const tj = (await topRes.json().catch(() => null)) as any;
+    if (Array.isArray(tj?.items)) {
+      for (const ar of tj.items) {
+        if (!ar?.name) continue;
+        const arGenres: string[] = Array.isArray(ar.genres) ? ar.genres.slice(0, 3) : [];
+        topArtists.push({
+          name: String(ar.name),
+          genres: arGenres,
+          image: ar.images?.[0]?.url || null,
+        });
+        for (const g of arGenres) {
+          if (derivedGenres.size < 8) {
+            derivedGenres.add(g.replace(/\b\w/g, (c) => c.toUpperCase()));
+          }
+        }
+      }
+    }
+  }
+
+  const genreList = Array.from(derivedGenres).slice(0, 8);
+  const favSong = nowPlaying ? `${nowPlaying.artist} - ${nowPlaying.track}` : null;
+  const favArtist = topArtists[0]?.name || nowPlaying?.artist || null;
+
+  await pool.query(
+    `UPDATE user_profiles
+     SET spotify_now_playing = $1::jsonb,
+         spotify_recent_tracks = $2::jsonb,
+         spotify_top_artists = $3::jsonb,
+         music_genres = CASE WHEN array_length($4::text[], 1) > 0 THEN $4::text[] ELSE music_genres END,
+         favorite_song = COALESCE($5, favorite_song),
+         favorite_artist = COALESCE($6, favorite_artist),
+         spotify_synced_at = NOW()
+     WHERE user_id = $7`,
+    [
+      nowPlaying ? JSON.stringify(nowPlaying) : null,
+      JSON.stringify(recentTracks),
+      JSON.stringify(topArtists),
+      genreList,
+      favSong,
+      favArtist,
+      userId,
+    ]
+  );
+
+  return {
+    connected: true,
+    nowPlaying,
+    recentTracks,
+    topArtists,
+    genres: genreList,
+  };
+}
+
+app.get("/api/spotify/connect", async (req, res) => {
+  if (!SPOTIFY_CLIENT_ID || !SPOTIFY_CLIENT_SECRET) {
+    return res.status(503).json({
+      error:
+        "Spotify OAuth sunucuda henüz yapılandırılmamış (.env dosyasına SPOTIFY_CLIENT_ID ve SPOTIFY_CLIENT_SECRET ekleyin).",
+    });
+  }
+
+  let uid = req.user?.id || null;
+  const tokenParam = typeof req.query.token === "string" ? req.query.token.trim() : "";
+  if (!uid && tokenParam) {
+    uid = verifyToken(tokenParam);
+  }
+  if (!uid) {
+    return res.status(401).json({ error: "Spotify bağlamak için önce giriş yapmalısınız." });
+  }
+
+  const returnTo =
+    typeof req.query.return_to === "string" && req.query.return_to.trim()
+      ? req.query.return_to.trim()
+      : `${FRONTEND_ORIGIN}/music-match`;
+
+  const statePayload = jwt.sign({ uid, returnTo }, JWT_SECRET, { expiresIn: "15m" });
+  const redirectUri = getSpotifyRedirectUri(req);
+
+  const authUrl = new URL("https://accounts.spotify.com/authorize");
+  authUrl.searchParams.set("response_type", "code");
+  authUrl.searchParams.set("client_id", SPOTIFY_CLIENT_ID);
+  authUrl.searchParams.set("scope", SPOTIFY_SCOPES);
+  authUrl.searchParams.set("redirect_uri", redirectUri);
+  authUrl.searchParams.set("state", statePayload);
+  authUrl.searchParams.set("show_dialog", "true");
+
+  res.redirect(authUrl.toString());
+});
+
+app.get("/api/spotify/callback", async (req, res) => {
+  const code = typeof req.query.code === "string" ? req.query.code : "";
+  const state = typeof req.query.state === "string" ? req.query.state : "";
+  const errParam = typeof req.query.error === "string" ? req.query.error : "";
+
+  let uid: string | null = null;
+  let returnTo = `${FRONTEND_ORIGIN}/music-match`;
+  try {
+    const decoded = jwt.verify(state, JWT_SECRET) as { uid?: string; returnTo?: string };
+    uid = decoded.uid || null;
+    if (decoded.returnTo) returnTo = decoded.returnTo;
+  } catch {
+    return res.redirect(`${FRONTEND_ORIGIN}/music-match?spotify=error`);
+  }
+
+  const appendStatus = (urlStr: string, status: string) => {
+    const sep = urlStr.includes("?") ? "&" : "?";
+    return `${urlStr}${sep}spotify=${encodeURIComponent(status)}`;
+  };
+
+  if (errParam || !code || !uid) {
+    return res.redirect(appendStatus(returnTo, "cancelled"));
+  }
+
+  try {
+    const redirectUri = getSpotifyRedirectUri(req);
+    const basic = Buffer.from(`${SPOTIFY_CLIENT_ID}:${SPOTIFY_CLIENT_SECRET}`).toString("base64");
+    const tokenRes = await fetch("https://accounts.spotify.com/api/token", {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${basic}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: redirectUri,
+      }).toString(),
+    });
+
+    if (!tokenRes.ok) {
+      return res.redirect(appendStatus(returnTo, "token_error"));
+    }
+
+    const tokenData = (await tokenRes.json()) as {
+      access_token: string;
+      refresh_token?: string;
+      expires_in?: number;
+    };
+
+    const meRes = await fetch("https://api.spotify.com/v1/me", {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+    const meJson = meRes.ok ? ((await meRes.json()) as any) : {};
+    const spotifyId = meJson.id ? String(meJson.id) : null;
+    const displayName = meJson.display_name ? String(meJson.display_name) : spotifyId;
+    const expiresAt = new Date(Date.now() + (tokenData.expires_in || 3600) * 1000).toISOString();
+
+    await pool.query(
+      `INSERT INTO user_profiles (
+         user_id, spotify_id, spotify_display_name, spotify_username,
+         spotify_access_token, spotify_refresh_token, spotify_token_expires_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (user_id) DO UPDATE
+       SET spotify_id = EXCLUDED.spotify_id,
+           spotify_display_name = EXCLUDED.spotify_display_name,
+           spotify_username = COALESCE(EXCLUDED.spotify_id, user_profiles.spotify_username),
+           spotify_access_token = EXCLUDED.spotify_access_token,
+           spotify_refresh_token = COALESCE(EXCLUDED.spotify_refresh_token, user_profiles.spotify_refresh_token),
+           spotify_token_expires_at = EXCLUDED.spotify_token_expires_at`,
+      [uid, spotifyId, displayName, spotifyId, tokenData.access_token, tokenData.refresh_token || null, expiresAt]
+    );
+
+    await syncUserSpotifyActivity(uid);
+    return res.redirect(appendStatus(returnTo, "connected"));
+  } catch (e) {
+    console.error("[spotify/callback] hata:", e);
+    return res.redirect(appendStatus(returnTo, "error"));
+  }
+});
+
+app.post("/api/spotify/sync", requireLogin, async (req, res) => {
+  try {
+    const synced = await syncUserSpotifyActivity(req.user!.id);
+    if (!synced) {
+      return res.status(400).json({
+        error: "Canlı senkronizasyon için önce Spotify hesabını OAuth ile bağlamalısın.",
+      });
+    }
+    res.json({ ok: true, ...synced });
+  } catch (e) {
+    console.error("[spotify/sync] hata:", e);
+    res.status(500).json({ error: "Spotify verileri güncellenemedi" });
+  }
+});
+
+app.post("/api/spotify/disconnect", requireLogin, async (req, res) => {
+  try {
+    await pool.query(
+      `UPDATE user_profiles
+       SET spotify_id = NULL,
+           spotify_display_name = NULL,
+           spotify_access_token = NULL,
+           spotify_refresh_token = NULL,
+           spotify_token_expires_at = NULL,
+           spotify_now_playing = NULL,
+           spotify_recent_tracks = '[]'::jsonb,
+           spotify_top_artists = '[]'::jsonb,
+           spotify_synced_at = NULL
+       WHERE user_id = $1`,
+      [req.user!.id]
+    );
+    res.json({ ok: true });
+  } catch (e) {
+    console.error("[spotify/disconnect] hata:", e);
+    res.status(500).json({ error: "Spotify bağlantısı kaldırılamadı" });
+  }
+});
+
 app.get("/api/music/matches", requireLogin, async (req, res) => {
   try {
     const uid = req.user!.id;
     const genreFilter = typeof req.query.genre === "string" ? req.query.genre.trim() : "";
 
-    const myProfRes = await pool.query(
-      `SELECT spotify_username, favorite_song, favorite_artist, music_genres FROM user_profiles WHERE user_id = $1`,
+    let myProfRes = await pool.query(
+      `SELECT spotify_id, spotify_display_name, spotify_username, favorite_song, favorite_artist,
+              music_genres, spotify_access_token, spotify_refresh_token,
+              spotify_now_playing, spotify_recent_tracks, spotify_top_artists, spotify_synced_at
+       FROM user_profiles WHERE user_id = $1`,
       [uid]
     );
-    const myProf = myProfRes.rows[0] || {};
+    let myProf = myProfRes.rows[0] || {};
+
+    // Gerçek Spotify OAuth bağlıysa ve son 45 sn içinde güncellenmediyse canlı senkronize et
+    const lastSyncMs = myProf.spotify_synced_at ? new Date(myProf.spotify_synced_at).getTime() : 0;
+    if ((myProf.spotify_access_token || myProf.spotify_refresh_token) && Date.now() - lastSyncMs > 45_000) {
+      await syncUserSpotifyActivity(uid).catch(() => null);
+      myProfRes = await pool.query(
+        `SELECT spotify_id, spotify_display_name, spotify_username, favorite_song, favorite_artist,
+                music_genres, spotify_access_token, spotify_refresh_token,
+                spotify_now_playing, spotify_recent_tracks, spotify_top_artists, spotify_synced_at
+         FROM user_profiles WHERE user_id = $1`,
+        [uid]
+      );
+      myProf = myProfRes.rows[0] || {};
+    }
+
     const myGenres: string[] = Array.isArray(myProf.music_genres) ? myProf.music_genres : [];
     const myGenreSet = new Set(myGenres.map((g) => g.toLowerCase()));
-    const myArtist = String(myProf.favorite_artist || "").toLowerCase().trim();
-    const mySong = String(myProf.favorite_song || "").toLowerCase().trim();
+    const myNowPlaying: SpotifyTrackItem | null = myProf.spotify_now_playing || null;
+    const myRecent: SpotifyTrackItem[] = Array.isArray(myProf.spotify_recent_tracks)
+      ? myProf.spotify_recent_tracks
+      : [];
+    const myTopArtists: SpotifyArtistItem[] = Array.isArray(myProf.spotify_top_artists)
+      ? myProf.spotify_top_artists
+      : [];
+
+    // Kullanıcının tüm sanatçı ve şarkı havuzu (Now Playing + Son Dinlenenler + Top Sanatçılar)
+    const myArtistSet = new Set<string>();
+    const myTrackSet = new Set<string>();
+    if (myProf.favorite_artist) myArtistSet.add(String(myProf.favorite_artist).toLowerCase().trim());
+    if (myNowPlaying?.artist) {
+      myNowPlaying.artist.split(",").forEach((a) => myArtistSet.add(a.toLowerCase().trim()));
+    }
+    if (myNowPlaying?.track) myTrackSet.add(myNowPlaying.track.toLowerCase().trim());
+    for (const tr of myRecent) {
+      if (tr.track) myTrackSet.add(tr.track.toLowerCase().trim());
+      if (tr.artist) tr.artist.split(",").forEach((a) => myArtistSet.add(a.toLowerCase().trim()));
+    }
+    for (const ar of myTopArtists) {
+      if (ar.name) myArtistSet.add(ar.name.toLowerCase().trim());
+    }
 
     const prefs = await buildPreferenceFilters(uid);
     const params: unknown[] = [uid];
@@ -2704,7 +3138,10 @@ app.get("/api/music/matches", requireLogin, async (req, res) => {
 
     const r = await pool.query(
       `SELECT u.id, u.name, u.city, u.birth_date, u.is_verified, u.avatar_url, ${distanceSelectSql},
-              p.spotify_username, p.favorite_song, p.favorite_artist, p.music_genres, p.live_vibe,
+              p.spotify_id, p.spotify_display_name, p.spotify_username, p.favorite_song, p.favorite_artist,
+              p.music_genres, p.live_vibe, p.spotify_now_playing, p.spotify_recent_tracks,
+              p.spotify_top_artists, p.spotify_synced_at,
+              (p.spotify_refresh_token IS NOT NULL) AS spotify_live_connected,
               ph.url AS first_photo
        FROM users u
        JOIN user_profiles p ON p.user_id = u.id
@@ -2714,7 +3151,12 @@ app.get("/api/music/matches", requireLogin, async (req, res) => {
        WHERE u.id != $1
          AND u.is_banned = FALSE
          AND u.role != 'admin'
-         AND (p.favorite_song IS NOT NULL OR p.spotify_username IS NOT NULL OR (p.music_genres IS NOT NULL AND array_length(p.music_genres, 1) > 0))
+         AND (
+           p.spotify_now_playing IS NOT NULL
+           OR p.spotify_username IS NOT NULL
+           OR p.favorite_song IS NOT NULL
+           OR (p.music_genres IS NOT NULL AND array_length(p.music_genres, 1) > 0)
+         )
          AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = $1)
          AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = $1)
          ${whereSql}
@@ -2726,21 +3168,63 @@ app.get("/api/music/matches", requireLogin, async (req, res) => {
     const scored = r.rows
       .map((row) => {
         const theirGenres: string[] = Array.isArray(row.music_genres) ? row.music_genres : [];
-        const sharedGenres = theirGenres.filter((g) => myGenreSet.has(g.toLowerCase()));
-        const theirArtist = String(row.favorite_artist || "").toLowerCase().trim();
-        const theirSong = String(row.favorite_song || "").toLowerCase().trim();
+        const theirNow: SpotifyTrackItem | null = row.spotify_now_playing || null;
+        const theirRecent: SpotifyTrackItem[] = Array.isArray(row.spotify_recent_tracks)
+          ? row.spotify_recent_tracks
+          : [];
+        const theirTop: SpotifyArtistItem[] = Array.isArray(row.spotify_top_artists)
+          ? row.spotify_top_artists
+          : [];
 
-        let score = 62 + sharedGenres.length * 11;
-        if (myArtist && theirArtist && (theirArtist.includes(myArtist) || myArtist.includes(theirArtist))) {
-          score += 18;
+        const sharedGenres = theirGenres.filter((g) => myGenreSet.has(g.toLowerCase()));
+
+        // Gerçek ortak sanatçı & şarkı kesişimlerini hesapla
+        const sharedArtistsSet = new Set<string>();
+        const sharedTracksSet = new Set<string>();
+
+        const checkArtist = (raw?: string | null) => {
+          if (!raw) return;
+          raw.split(",").forEach((part) => {
+            const clean = part.trim();
+            if (clean && myArtistSet.has(clean.toLowerCase())) sharedArtistsSet.add(clean);
+          });
+        };
+        const checkTrack = (raw?: string | null) => {
+          if (!raw) return;
+          const clean = raw.trim();
+          if (clean && myTrackSet.has(clean.toLowerCase())) sharedTracksSet.add(clean);
+        };
+
+        checkArtist(row.favorite_artist);
+        checkArtist(theirNow?.artist);
+        checkTrack(theirNow?.track);
+        for (const tr of theirRecent) {
+          checkTrack(tr.track);
+          checkArtist(tr.artist);
         }
-        if (mySong && theirSong && (theirSong.includes(mySong) || mySong.includes(theirSong))) {
-          score += 15;
+        for (const ar of theirTop) {
+          checkArtist(ar.name);
         }
-        if (myGenres.length === 0) {
-          score = 72 + (theirGenres.length * 5) + (row.spotify_username ? 6 : 0);
+
+        const sharedArtists = Array.from(sharedArtistsSet).slice(0, 4);
+        const sharedTracks = Array.from(sharedTracksSet).slice(0, 3);
+        const sameNowPlaying = Boolean(
+          myNowPlaying?.track &&
+            theirNow?.track &&
+            myNowPlaying.track.toLowerCase().trim() === theirNow.track.toLowerCase().trim()
+        );
+
+        let score =
+          58 +
+          sharedGenres.length * 9 +
+          sharedArtists.length * 14 +
+          sharedTracks.length * 18 +
+          (sameNowPlaying ? 22 : 0);
+
+        if (myGenres.length === 0 && myArtistSet.size === 0) {
+          score = 68 + theirGenres.length * 4 + (theirNow ? 7 : 0) + (row.spotify_username ? 5 : 0);
         }
-        score = Math.min(99, Math.max(58, score));
+        score = Math.min(99, Math.max(55, score));
 
         return {
           id: row.id,
@@ -2752,21 +3236,35 @@ app.get("/api/music/matches", requireLogin, async (req, res) => {
           avatar_url: optimizeServerImageUrl(row.first_photo || row.avatar_url, "card"),
           live_vibe: row.live_vibe || null,
           spotify_username: row.spotify_username || null,
-          favorite_song: row.favorite_song || null,
-          favorite_artist: row.favorite_artist || null,
+          spotify_display_name: row.spotify_display_name || null,
+          spotify_live_connected: Boolean(row.spotify_live_connected),
+          now_playing: theirNow,
+          recent_tracks: theirRecent.slice(0, 3),
+          top_artists: theirTop.slice(0, 4),
+          favorite_song: row.favorite_song || (theirNow ? `${theirNow.artist} - ${theirNow.track}` : null),
+          favorite_artist: row.favorite_artist || theirTop[0]?.name || theirNow?.artist || null,
           music_genres: theirGenres,
           shared_genres: sharedGenres,
+          shared_artists: sharedArtists,
+          shared_tracks: sharedTracks,
+          same_now_playing: sameNowPlaying,
           music_match_score: score,
         };
       })
       .sort((a, b) => b.music_match_score - a.music_match_score);
 
     res.json({
+      spotifyOAuthConfigured: Boolean(SPOTIFY_CLIENT_ID && SPOTIFY_CLIENT_SECRET),
       myMusic: {
+        spotify_connected: Boolean(myProf.spotify_refresh_token || myProf.spotify_access_token),
+        spotify_id: myProf.spotify_id || null,
+        spotify_display_name: myProf.spotify_display_name || null,
         spotify_username: myProf.spotify_username || null,
-        favorite_song: myProf.favorite_song || null,
-        favorite_artist: myProf.favorite_artist || null,
+        now_playing: myNowPlaying,
+        recent_tracks: myRecent.slice(0, 5),
+        top_artists: myTopArtists.slice(0, 5),
         music_genres: myGenres,
+        synced_at: myProf.spotify_synced_at || null,
       },
       matches: scored,
     });
@@ -2789,7 +3287,10 @@ app.get("/api/scratch/today", requireLogin, async (req, res) => {
     if (!scratchRes.rows[0]) {
       const prefs = await buildPreferenceFilters(uid);
       const params: unknown[] = [uid];
-      const { whereSql } = appendPreferenceClauses(prefs, params, { applyDistance: false });
+      const { whereSql } = appendPreferenceClauses(prefs, params, {
+        applyDistance: false,
+        includeDistanceSelect: false,
+      });
 
       // Tercihlere uyan, daha önce kazı kazan yapılmamış rastgele bir profil seç
       let pickRes = await pool.query(
@@ -3048,7 +3549,10 @@ app.get("/api/blind-vibe", requireLogin, async (req, res) => {
     const promptKey = typeof req.query.prompt === "string" ? req.query.prompt.trim() : "first_date_vibe";
     const prefs = await buildPreferenceFilters(uid);
     const params: unknown[] = [uid, promptKey];
-    const { whereSql } = appendPreferenceClauses(prefs, params, { applyDistance: false });
+    const { whereSql } = appendPreferenceClauses(prefs, params, {
+      applyDistance: false,
+      includeDistanceSelect: false,
+    });
 
     const [myRes, othersRes] = await Promise.all([
       pool.query(`SELECT prompt_key, answer_text FROM blind_vibe_answers WHERE user_id = $1`, [uid]),

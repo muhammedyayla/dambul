@@ -971,16 +971,14 @@ export default function SettingsScreen() {
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text className="text-sm font-bold text-white">
-                {lang === "tr" ? "Spotify & Müzik Profilim" : "Spotify & Music Profile"}
+                {lang === "tr" ? "Spotify Hesabını Bağla" : "Connect Spotify Account"}
               </Text>
               <Text className="text-xs text-emerald-300/90 mt-0.5" numberOfLines={1}>
-                {user.favorite_song
-                  ? `🎵 ${user.favorite_song}${user.favorite_artist ? ` · ${user.favorite_artist}` : ""}`
-                  : user.spotify_username
-                    ? `@${user.spotify_username}`
-                    : lang === "tr"
-                      ? "İsteğe bağlı Spotify & favori şarkını ekle"
-                      : "Optional Spotify username & favorite track"}
+                {user.spotify_username
+                  ? `🎧 @${user.spotify_username} · Spotify Bağlı`
+                  : lang === "tr"
+                    ? "Spotify kullanıcı adını bağla, müzik zevkine göre eşleş"
+                    : "Link your Spotify username to match by music taste"}
               </Text>
             </View>
           </View>
