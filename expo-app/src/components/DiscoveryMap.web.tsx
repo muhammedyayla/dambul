@@ -10,6 +10,7 @@ import React, {
 import { View, StyleSheet } from "react-native";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { API_BASE } from "../api";
 import {
   clusterPoints,
   deltaToZoom,
@@ -35,11 +36,53 @@ const CARTO_DARK_TILES =
   "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png";
 
 function escapeHtml(text: string): string {
-  return text
+  return String(text ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeImageUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f\\]/.test(trimmed)) return null;
+
+  let candidate = trimmed;
+  if (candidate.startsWith("/uploads/")) {
+    if (candidate.startsWith("//") || candidate.includes("..")) return null;
+    if (!API_BASE) {
+      return candidate;
+    }
+    candidate = `${API_BASE.replace(/\/+$/, "")}${candidate}`;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === "https:") {
+      return parsed.href;
+    }
+    if (__DEV__ && parsed.protocol === "http:") {
+      const host = parsed.hostname.toLowerCase();
+      if (host === "localhost" || host === "127.0.0.1") {
+        return parsed.href;
+      }
+      if (API_BASE) {
+        try {
+          const apiOrigin = new URL(API_BASE).origin;
+          if (parsed.origin === apiOrigin && parsed.pathname.startsWith("/uploads/")) {
+            return parsed.href;
+          }
+        } catch {
+          /* ignore invalid API_BASE */
+        }
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function getEmojiForVibe(vibe: MapVibe): string {
@@ -501,11 +544,11 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
         if (item.kind === "single") {
           const u = item.item;
           const key = `u:${u.id}`;
-          const imgUrl = optimizeImageUrl(u.avatar_url, "pin");
+          const imgUrl = safeImageUrl(optimizeImageUrl(u.avatar_url, "pin"));
           const sig = `u:${u.id}:${imgUrl || ""}:${u.is_verified ? 1 : 0}`;
           const border = u.is_verified ? "#38bdf8" : "#FF007F";
           const inner = imgUrl
-            ? `<img src="${escapeHtml(imgUrl)}" alt="" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;" />`
+            ? `<img src="${escapeHtml(imgUrl)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;" />`
             : `<span style="color:#fff;font-weight:900;font-size:17px;">${escapeHtml(
                 (u.name || "U").slice(0, 1).toUpperCase()
               )}</span>`;
@@ -515,12 +558,13 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
           });
         } else {
           const key = `c:${item.id}`;
-          const cover = optimizeImageUrl(item.items[0]?.avatar_url, "pin");
-          const sig = `c:${item.count}:${cover || ""}`;
+          const cover = safeImageUrl(optimizeImageUrl(item.items[0]?.avatar_url, "pin"));
+          const clusterCount = Math.max(0, Math.floor(Number(item.count) || 0));
+          const sig = `c:${clusterCount}:${cover || ""}`;
           const bgImg = cover
-            ? `<img src="${escapeHtml(cover)}" alt="" loading="lazy" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.35;pointer-events:none;" />`
+            ? `<img src="${escapeHtml(cover)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.35;pointer-events:none;" />`
             : "";
-          const html = `<div data-dambull-pin="1" style="position:relative;width:46px;height:46px;border-radius:50%;overflow:hidden;border:2px solid #FF007F;background:#1e1b2e;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 3px 12px rgba(0,0,0,0.55);box-sizing:border-box;">${bgImg}<span style="position:relative;z-index:2;color:#fff;font-weight:900;font-size:12px;">+${item.count}</span></div>`;
+          const html = `<div data-dambull-pin="1" style="position:relative;width:46px;height:46px;border-radius:50%;overflow:hidden;border:2px solid #FF007F;background:#1e1b2e;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 3px 12px rgba(0,0,0,0.55);box-sizing:border-box;">${bgImg}<span style="position:relative;z-index:2;color:#fff;font-weight:900;font-size:12px;">+${clusterCount}</span></div>`;
           upsert(key, item.lat, item.lng, sig, [46, 46], html, 120, () => {
             const nextZoom = Math.min(16, (map.getZoom() || 11) + 2);
             map.flyTo([item.lat, item.lng], nextZoom, { duration: 0.45 });
@@ -531,18 +575,19 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
       // 2) Crossed Paths ("X" marker)
       for (const c of visibleCrossings) {
         const key = `x:${c.id}`;
-        const thumb = optimizeImageUrl(c.user.avatar_url, "pin");
+        const thumb = safeImageUrl(optimizeImageUrl(c.user.avatar_url, "pin"));
+        const crossingCount = Math.max(0, Math.floor(Number(c.crossing_count) || 0));
         const placeShort = (c.last_location_name || c.user.city || "").split(",").pop()?.trim() || "";
-        const sig = `x:${c.id}:${c.crossing_count}:${placeShort}:${thumb || ""}`;
+        const sig = `x:${c.id}:${crossingCount}:${placeShort}:${thumb || ""}`;
         const avatarBadge = thumb
-          ? `<img src="${escapeHtml(thumb)}" alt="" style="position:absolute;bottom:-4px;right:-4px;width:20px;height:20px;border-radius:50%;object-fit:cover;border:1.5px solid #09090b;pointer-events:none;" />`
+          ? `<img src="${escapeHtml(thumb)}" alt="" referrerpolicy="no-referrer" style="position:absolute;bottom:-4px;right:-4px;width:20px;height:20px;border-radius:50%;object-fit:cover;border:1.5px solid #09090b;pointer-events:none;" />`
           : "";
         const html = `<div data-dambull-pin="1" class="dm-cross-marker" style="position:relative;width:42px;height:42px;border-radius:14px;background:linear-gradient(135deg,#FF007F 0%,#f97316 100%);border:2px solid #fff;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 16px rgba(255,0,127,0.55);box-sizing:border-box;">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;">
             <line x1="18" y1="6" x2="6" y2="18"></line>
             <line x1="6" y1="6" x2="18" y2="18"></line>
           </svg>
-          <span style="position:absolute;top:-7px;left:-7px;min-width:19px;height:19px;padding:0 4px;border-radius:999px;background:#09090b;border:1.5px solid #fbbf24;color:#fde68a;font-size:9px;font-weight:900;display:flex;align-items:center;justify-content:center;pointer-events:none;">${c.crossing_count}x</span>
+          <span style="position:absolute;top:-7px;left:-7px;min-width:19px;height:19px;padding:0 4px;border-radius:999px;background:#09090b;border:1.5px solid #fbbf24;color:#fde68a;font-size:9px;font-weight:900;display:flex;align-items:center;justify-content:center;pointer-events:none;">${crossingCount}x</span>
           ${avatarBadge}
         </div>`;
         upsert(key, c.last_lat, c.last_lng, sig, [42, 42], html, 260, () => {
@@ -554,7 +599,7 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
       for (const v of visibleVibes) {
         const key = `v:${v.id}`;
         const emoji = getEmojiForVibe(v);
-        const count = v.message_count ?? 0;
+        const count = Math.max(0, Math.floor(Number(v.message_count) || 0));
         const sig = `v:${v.id}:${emoji}:${count}`;
         const badge =
           count > 0

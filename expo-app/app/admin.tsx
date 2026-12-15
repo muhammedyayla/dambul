@@ -432,7 +432,7 @@ export default function AdminDashboardScreen() {
       setLoadingThreadDetail(true);
       try {
         const res = await apiGet<{ thread: AdminThreadRow; messages: AdminMessageRow[] }>(
-          `/api/admin/messages/${threadId}`
+          `/api/admin/messages/${encodeURIComponent(threadId)}`
         );
         setActiveThreadDetail(res);
       } catch (err) {
@@ -447,7 +447,7 @@ export default function AdminDashboardScreen() {
   const deleteAdminMessage = useCallback(
     async (messageId: string) => {
       try {
-        await apiDelete(`/api/admin/messages/${messageId}`);
+        await apiDelete(`/api/admin/messages/${encodeURIComponent(messageId)}`);
         setActiveThreadDetail((prev) =>
           prev
             ? { ...prev, messages: prev.messages.filter((m) => m.id !== messageId) }
@@ -486,7 +486,7 @@ export default function AdminDashboardScreen() {
     if (!editingUser) return;
     setSavingUser(true);
     try {
-      await apiPatch(`/api/admin/users/${editingUser.id}`, {
+      await apiPatch(`/api/admin/users/${encodeURIComponent(editingUser.id)}`, {
         name: editName.trim(),
         city: editCity.trim() || null,
         bio: editBio.trim() || null,
@@ -508,7 +508,7 @@ export default function AdminDashboardScreen() {
   const quickToggleUserFlag = async (u: AdminUserRow, field: "is_verified" | "is_banned") => {
     try {
       const nextVal = !u[field];
-      await apiPatch(`/api/admin/users/${u.id}`, {
+      await apiPatch(`/api/admin/users/${encodeURIComponent(u.id)}`, {
         [field]: nextVal,
         ...(field === "is_banned" && nextVal ? { ban_reason: "Admin moderation" } : {}),
       });
@@ -524,7 +524,7 @@ export default function AdminDashboardScreen() {
 
   const handleDeleteUser = async (u: AdminUserRow) => {
     try {
-      await apiDelete(`/api/admin/users/${u.id}`);
+      await apiDelete(`/api/admin/users/${encodeURIComponent(u.id)}`);
       setUsersList((prev) => prev.filter((row) => row.id !== u.id));
       setConfirmDeleteUser(null);
       showToast(t("common.done"), "info");
@@ -588,7 +588,7 @@ export default function AdminDashboardScreen() {
 
   const handleDeleteVibe = async (vibeId: string) => {
     try {
-      await apiDelete(`/api/admin/vibes/${vibeId}`);
+      await apiDelete(`/api/admin/vibes/${encodeURIComponent(vibeId)}`);
       setVibesList((prev) => prev.filter((v) => v.id !== vibeId));
       showToast(t("map.vibeDeleted"), "info");
       void loadStats();
@@ -602,7 +602,7 @@ export default function AdminDashboardScreen() {
     opts: { status: "resolved" | "dismissed"; ban_target?: boolean; delete_vibe?: boolean }
   ) => {
     try {
-      await apiPatch(`/api/admin/reports/${report.id}`, opts);
+      await apiPatch(`/api/admin/reports/${encodeURIComponent(report.id)}`, opts);
       showToast(t("common.done"), "success");
       void loadReports();
       void loadStats();
@@ -625,8 +625,13 @@ export default function AdminDashboardScreen() {
   };
 
   const handleAdminLogout = async () => {
-    await clearUser();
-    await apiPost("/api/auth/logout", {}).catch(() => undefined);
+    try {
+      await apiPost("/api/auth/logout", {});
+    } catch {
+      /* always clear local session even if server logout fails */
+    } finally {
+      await clearUser();
+    }
   };
 
   if (checkingAuth) {

@@ -7,14 +7,21 @@ import {
   isOwnerAdminEmail,
 } from "./db.js";
 import { seedDummyData, clearDummyData } from "./seedData.js";
+import { isValidUuid, getClientIp, logAdminAction } from "./security.js";
+
+const VALID_REPORT_STATUSES = new Set(["pending", "reviewed", "resolved", "dismissed"]);
 
 export type AdminRouteDeps = {
-  signToken: (userId: string) => string;
+  signToken: (userId: string, tokenVersion?: number) => string;
   requireAdmin: (req: Request, res: Response, next: NextFunction) => void;
   publicUser: (u: any) => Record<string, unknown>;
+  deleteUserStoredPhotos: (userId: string) => Promise<void>;
 };
 
-export function createAdminRouter({ signToken, requireAdmin, publicUser }: AdminRouteDeps): Router {
+export function createAdminRouter({
+  requireAdmin,
+  deleteUserStoredPhotos,
+}: AdminRouteDeps): Router {
   const router = Router();
 
   // Şifre ile admin girişi güvenlik gereği tamamen devre dışıdır (Yalnızca Kurucu Google Hesabı)
@@ -395,6 +402,12 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
           [row.id, req.user!.id, `📢 ${clean}`]
         );
       }
+      await logAdminAction({
+        adminId: req.user!.id,
+        action: "admin.broadcast",
+        details: { sentCount: targets.rows.length, preview: clean.slice(0, 80) },
+        ip: getClientIp(req),
+      });
       res.json({ ok: true, sentCount: targets.rows.length });
     } catch (e) {
       console.error("[admin/broadcast] hata:", e);
@@ -457,7 +470,8 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
   // Tek kullanıcı detayı
   router.get("/users/:id", requireAdmin, async (req, res) => {
     try {
-      const { id } = req.params;
+      const id = String(req.params.id || "");
+      if (!isValidUuid(id)) return res.status(400).json({ error: "Geçersiz kullanıcı kimliği." });
       const uRes = await pool.query(
         `SELECT u.*, p.looking_for, p.live_vibe, p.personality_type, p.languages, p.lifestyle_tags,
                 (SELECT COALESCE(json_agg(url ORDER BY order_index ASC), '[]'::json) FROM user_photos WHERE user_id = u.id) AS photos
@@ -467,7 +481,7 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
         [id]
       );
       if (!uRes.rows[0]) return res.status(404).json({ error: "Kullanıcı bulunamadı." });
-      const { password_hash: _ph, ...safeUser } = uRes.rows[0];
+      const { password_hash: _ph, token_version: _tv, ...safeUser } = uRes.rows[0];
       res.json(safeUser);
     } catch (e) {
       console.error("[admin/users/:id] hata:", e);
@@ -478,7 +492,8 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
   // Kullanıcı düzenleme / Verified / Ban / Role
   router.patch("/users/:id", requireAdmin, async (req, res) => {
     try {
-      const { id } = req.params;
+      const id = String(req.params.id || "");
+      if (!isValidUuid(id)) return res.status(400).json({ error: "Geçersiz kullanıcı kimliği." });
       const b = req.body as Record<string, unknown>;
       const allowed = [
         "name",
@@ -504,17 +519,39 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
         }
       }
 
+      if ("height" in b && b.height != null) {
+        const h = Number(b.height);
+        if (!Number.isFinite(h) || h < 120 || h > 240) {
+          return res.status(400).json({ error: "Boy 120 ile 240 cm arasında olmalıdır." });
+        }
+        b.height = Math.round(h);
+      }
+      if ("name" in b && typeof b.name === "string") b.name = b.name.trim().slice(0, 80);
+      if ("city" in b && typeof b.city === "string") b.city = b.city.trim().slice(0, 100);
+      if ("bio" in b && typeof b.bio === "string") b.bio = b.bio.trim().slice(0, 600);
+      if ("gender" in b && typeof b.gender === "string") b.gender = b.gender.trim().slice(0, 30);
+      if ("ban_reason" in b && typeof b.ban_reason === "string") {
+        b.ban_reason = b.ban_reason.trim().slice(0, 300);
+      }
+
       const sets: string[] = [];
       const vals: unknown[] = [];
+      const changedKeys: string[] = [];
       let i = 1;
       for (const key of allowed) {
         if (key in b) {
           sets.push(`${key} = $${i++}`);
           vals.push(b[key]);
+          changedKeys.push(key);
         }
       }
       if (sets.length === 0) {
         return res.status(400).json({ error: "Güncellenecek alan belirtilmedi." });
+      }
+
+      // Kullanıcı askıya alındığında mevcut tüm JWT'leri anında iptal et
+      if (b.is_banned === true) {
+        sets.push(`token_version = token_version + 1`);
       }
 
       sets.push(`updated_at = NOW()`);
@@ -524,7 +561,14 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
         vals
       );
       if (!r.rows[0]) return res.status(404).json({ error: "Kullanıcı bulunamadı." });
-      const { password_hash: _ph, ...safeUser } = r.rows[0];
+      await logAdminAction({
+        adminId: req.user!.id,
+        action: b.is_banned === true ? "admin.user.ban" : "admin.user.update",
+        targetId: id,
+        details: { changedKeys, is_banned: b.is_banned ?? undefined, is_verified: b.is_verified ?? undefined },
+        ip: getClientIp(req),
+      });
+      const { password_hash: _ph, token_version: _tv, ...safeUser } = r.rows[0];
       res.json(safeUser);
     } catch (e) {
       console.error("[admin/users PATCH] hata:", e);
@@ -532,15 +576,26 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
     }
   });
 
-  // Kullanıcı kalıcı silme
+  // Kullanıcı kalıcı silme (fotoğraf depolama temizliği + KVKK/GDPR uyumu)
   router.delete("/users/:id", requireAdmin, async (req, res) => {
     try {
-      const { id } = req.params;
+      const id = String(req.params.id || "");
+      if (!isValidUuid(id)) return res.status(400).json({ error: "Geçersiz kullanıcı kimliği." });
       if (id === req.user!.id) {
         return res.status(400).json({ error: "Kendi yönetici hesabınızı silemezsiniz." });
       }
-      const del = await pool.query(`DELETE FROM users WHERE id = $1 RETURNING id`, [id]);
-      if (!del.rows[0]) return res.status(404).json({ error: "Kullanıcı bulunamadı." });
+      const exist = await pool.query(`SELECT id FROM users WHERE id = $1`, [id]);
+      if (!exist.rows[0]) return res.status(404).json({ error: "Kullanıcı bulunamadı." });
+
+      await deleteUserStoredPhotos(id);
+      await pool.query(`DELETE FROM users WHERE id = $1`, [id]);
+
+      await logAdminAction({
+        adminId: req.user!.id,
+        action: "admin.user.delete",
+        targetId: id,
+        ip: getClientIp(req),
+      });
       res.json({ ok: true, id });
     } catch (e) {
       console.error("[admin/users DELETE] hata:", e);
@@ -549,9 +604,14 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
   });
 
   // Dummy kullanıcıları yenile / ekle
-  router.post("/dummy/seed", requireAdmin, async (_req, res) => {
+  router.post("/dummy/seed", requireAdmin, async (req, res) => {
     try {
       const result = await seedDummyData();
+      await logAdminAction({
+        adminId: req.user!.id,
+        action: "admin.dummy.seed",
+        ip: getClientIp(req),
+      });
       res.json({ ok: true, ...result });
     } catch (e) {
       console.error("[admin/dummy/seed] hata:", e);
@@ -560,9 +620,14 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
   });
 
   // Dummy kullanıcıları temizle
-  router.delete("/dummy/clear", requireAdmin, async (_req, res) => {
+  router.delete("/dummy/clear", requireAdmin, async (req, res) => {
     try {
       const result = await clearDummyData();
+      await logAdminAction({
+        adminId: req.user!.id,
+        action: "admin.dummy.clear",
+        ip: getClientIp(req),
+      });
       res.json({ ok: true, ...result });
     } catch (e) {
       console.error("[admin/dummy/clear] hata:", e);
@@ -609,9 +674,17 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
 
   router.delete("/vibes/:id", requireAdmin, async (req, res) => {
     try {
-      const del = await pool.query(`DELETE FROM vibe_posts WHERE id = $1 RETURNING id`, [req.params.id]);
+      const id = String(req.params.id || "");
+      if (!isValidUuid(id)) return res.status(400).json({ error: "Geçersiz vibe kimliği." });
+      const del = await pool.query(`DELETE FROM vibe_posts WHERE id = $1 RETURNING id`, [id]);
       if (!del.rows[0]) return res.status(404).json({ error: "Vibe bulunamadı." });
-      res.json({ ok: true, id: req.params.id });
+      await logAdminAction({
+        adminId: req.user!.id,
+        action: "admin.vibe.delete",
+        targetId: id,
+        ip: getClientIp(req),
+      });
+      res.json({ ok: true, id });
     } catch (e) {
       console.error("[admin/vibes DELETE] hata:", e);
       res.status(500).json({ error: "Vibe silinemedi." });
@@ -653,7 +726,8 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
 
   router.patch("/reports/:id", requireAdmin, async (req, res) => {
     try {
-      const { id } = req.params;
+      const id = String(req.params.id || "");
+      if (!isValidUuid(id)) return res.status(400).json({ error: "Geçersiz şikayet kimliği." });
       const { status, admin_note, ban_target, delete_vibe } = req.body as {
         status?: "pending" | "reviewed" | "resolved" | "dismissed";
         admin_note?: string;
@@ -661,14 +735,25 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
         delete_vibe?: boolean;
       };
 
+      if (status !== undefined && (typeof status !== "string" || !VALID_REPORT_STATUSES.has(status))) {
+        return res.status(400).json({ error: "Geçersiz şikayet durumu." });
+      }
+      const cleanNote =
+        typeof admin_note === "string" ? admin_note.trim().slice(0, 500) : null;
+
       const existing = await pool.query(`SELECT * FROM reports WHERE id = $1`, [id]);
       if (!existing.rows[0]) return res.status(404).json({ error: "Şikayet bulunamadı." });
       const report = existing.rows[0];
 
       if (ban_target && report.target_user_id && report.target_user_id !== req.user!.id) {
         await pool.query(
-          `UPDATE users SET is_banned = TRUE, ban_reason = $1, updated_at = NOW() WHERE id = $2`,
-          [admin_note || report.reason || "Moderasyon ihlali", report.target_user_id]
+          `UPDATE users
+           SET is_banned = TRUE,
+               ban_reason = $1,
+               token_version = token_version + 1,
+               updated_at = NOW()
+           WHERE id = $2`,
+          [cleanNote || report.reason || "Moderasyon ihlali", report.target_user_id]
         );
       }
 
@@ -684,8 +769,20 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
              resolved_at = CASE WHEN $1 IN ('resolved', 'dismissed') THEN NOW() ELSE resolved_at END
          WHERE id = $3
          RETURNING *`,
-        [nextStatus, admin_note ?? null, id]
+        [nextStatus, cleanNote, id]
       );
+      await logAdminAction({
+        adminId: req.user!.id,
+        action: "admin.report.update",
+        targetId: id,
+        details: {
+          status: nextStatus,
+          ban_target: Boolean(ban_target),
+          delete_vibe: Boolean(delete_vibe),
+          target_user_id: report.target_user_id,
+        },
+        ip: getClientIp(req),
+      });
       res.json({ ok: true, report: upd.rows[0] });
     } catch (e) {
       console.error("[admin/reports PATCH] hata:", e);
@@ -744,6 +841,12 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
       }
 
       const updated = await getAppSettings();
+      await logAdminAction({
+        adminId: req.user!.id,
+        action: "admin.settings.update",
+        details: { updatedKeys: validKeys.filter((k) => k in body) },
+        ip: getClientIp(req),
+      });
       res.json({ ok: true, settings: updated });
     } catch (e) {
       console.error("[admin/settings PATCH] hata:", e);
@@ -787,6 +890,13 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
         params
       );
 
+      await logAdminAction({
+        adminId: req.user!.id,
+        action: "admin.messages.list",
+        details: { search: search ? search.slice(0, 80) : null, count: r.rows.length },
+        ip: getClientIp(req),
+      });
+
       res.json(r.rows);
     } catch (e) {
       console.error("[admin/messages GET] hata:", e);
@@ -796,10 +906,11 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
 
   router.get("/messages/:threadId", requireAdmin, async (req, res) => {
     try {
-      const { threadId } = req.params;
+      const threadId = String(req.params.threadId || "");
+      if (!isValidUuid(threadId)) return res.status(400).json({ error: "Geçersiz sohbet kimliği." });
       const [threadRes, msgsRes] = await Promise.all([
         pool.query(
-          `SELECT ct.id, ct.created_at,
+          `SELECT ct.id, ct.created_at, ct.closed_at,
                   ua.id AS user_a_id, ua.name AS user_a_name, ua.email AS user_a_email, ua.avatar_url AS user_a_avatar,
                   ub.id AS user_b_id, ub.name AS user_b_name, ub.email AS user_b_email, ub.avatar_url AS user_b_avatar
            FROM chat_threads ct
@@ -823,6 +934,12 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
       if (!threadRes.rows[0]) {
         return res.status(404).json({ error: "Sohbet bulunamadı." });
       }
+      await logAdminAction({
+        adminId: req.user!.id,
+        action: "admin.messages.view",
+        targetId: threadId,
+        ip: getClientIp(req),
+      });
       res.json({
         thread: threadRes.rows[0],
         messages: msgsRes.rows,
@@ -835,11 +952,37 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
 
   router.delete("/messages/:messageId", requireAdmin, async (req, res) => {
     try {
-      await pool.query(`DELETE FROM messages WHERE id = $1`, [req.params.messageId]);
+      const messageId = String(req.params.messageId || "");
+      if (!isValidUuid(messageId)) return res.status(400).json({ error: "Geçersiz mesaj kimliği." });
+      const del = await pool.query(`DELETE FROM messages WHERE id = $1 RETURNING id`, [messageId]);
+      if (!del.rows[0]) return res.status(404).json({ error: "Mesaj bulunamadı." });
+      await logAdminAction({
+        adminId: req.user!.id,
+        action: "admin.message.delete",
+        targetId: messageId,
+        ip: getClientIp(req),
+      });
       res.json({ ok: true });
     } catch (e) {
       console.error("[admin/messages DELETE] hata:", e);
       res.status(500).json({ error: "Mesaj silinemedi." });
+    }
+  });
+
+  router.get("/audit-logs", requireAdmin, async (_req, res) => {
+    try {
+      const r = await pool.query(
+        `SELECT l.id, l.admin_id, l.action, l.target_id, l.details, l.ip, l.created_at,
+                u.name AS admin_name, u.email AS admin_email
+         FROM admin_audit_logs l
+         LEFT JOIN users u ON u.id = l.admin_id
+         ORDER BY l.created_at DESC
+         LIMIT 100`
+      );
+      res.json(r.rows);
+    } catch (e) {
+      console.error("[admin/audit-logs GET] hata:", e);
+      res.status(500).json({ error: "Denetim kayıtları alınamadı." });
     }
   });
 

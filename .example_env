@@ -1,15 +1,40 @@
 # Kopyalayıp .env olarak kaydedin. Gerçek anahtarları .env içinde tutun; bu dosyayı paylaşmayın.
 
-map_box_token=pk.xxx_MAPBOX
+# Veritabanı (PostgreSQL / Neon)
 neon_connection_string=postgresql://USER:SIFRE@ep-xxxx.region.aws.neon.tech/neondb?sslmode=require
-ably_token=ably_xxx
+
+# Güvenlik Sırları (Canlı ortamda / NODE_ENV=production ikisi de ZORUNLU ve en az 32 karakter olmalıdır)
+# Örnek üretme: node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+JWT_SECRET=replace-with-at-least-32-character-random-secret-key
+SESSION_SECRET=replace-with-a-different-32-character-random-secret-key
+
+# CORS & OAuth Güvenli Köken Listesi
+FRONTEND_ORIGIN=http://localhost:5173
+# Virgülle ayrılmış izinli web kökenleri (örn. https://dambul.onrender.com,https://app.dambull.com)
+ALLOWED_FRONTEND_ORIGINS=https://dambul.onrender.com
+# Sunucunun kanonik public adresi (Host header spoofing önler)
+PUBLIC_API_URL=http://localhost:3001
+
+# Kurucu Süper Admin E-postası
+# OWNER_ADMIN_EMAIL=muhammeddyayla@gmail.com
+
+# Google OAuth 2.0 (Web & Mobil)
 google_oauth_client_id=xxx.apps.googleusercontent.com
 google_oauth_client_secret=GOCSPX-xxx
-# Optional: use your public HTTPS tunnel URL when testing OAuth on a physical device.
-# GOOGLE_CALLBACK_URL=https://your-tunnel.example/api/auth/google/callback
-# redirect_uri_mismatch hatası: Aşağıdaki URI, Google Cloud Console’daki ile BİREBİR aynı olmalı (http, port 3001, sondaki / yok).
+# Mobil OAuth token doğrulaması için ek istemci kimlikleri (opsiyonel)
+# GOOGLE_WEB_CLIENT_ID=xxx.apps.googleusercontent.com
+# GOOGLE_ANDROID_CLIENT_ID=xxx.apps.googleusercontent.com
+# GOOGLE_IOS_CLIENT_ID=xxx.apps.googleusercontent.com
+# redirect_uri_mismatch hatası: Aşağıdaki URI, Google Cloud Console'daki ile BİREBİR aynı olmalı (sondaki / yok).
 # GOOGLE_CALLBACK_URL=http://localhost:3001/api/auth/google/callback
-# Console: APIs & Services → Kimlik bilgileri → OAuth 2.0 İstemci Kimliği → Yetkilendirilmiş yönlendirme URI’leri
-# Vercel Blob (yoksa yükleme yerel uploads/ klasörüne düşer)
-# BLOB_READ_WRITE_TOKEN=
-# PUBLIC_API_URL=http://localhost:3001
+
+# Cloudinary Görsel Depolama (yoksa yükleme yerel uploads/ klasörüne düşer)
+# CLOUDINARY_CLOUD_NAME=
+# CLOUDINARY_API_KEY=
+# CLOUDINARY_API_SECRET=
+
+# Ably Realtime (opsiyonel — yoksa REST moduna düşer)
+ably_token=ably_xxx
+
+# Geliştirici Test Girişi (yalnızca non-production + loopback IP'de aktiftir; kapatmak için false yapın)
+# ENABLE_DEV_LOGIN=true

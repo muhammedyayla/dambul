@@ -10,6 +10,17 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
+import Animated, {
+  Easing,
+  FadeInDown,
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
 import {
   ChevronLeft,
   Footprints,
@@ -23,10 +34,12 @@ import {
   X as XIcon,
   Radio,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react-native";
 import { apiGet, apiPost } from "../src/api";
 import { useUser } from "../src/context/UserContext";
 import { useI18n } from "../src/i18n";
+import { translateProfileOption } from "../src/i18n/profileOptionTranslations";
 import { optimizeImageUrl } from "../src/lib/imageUrl";
 import { formatRelativeTime } from "../src/lib/time";
 import {
@@ -58,6 +71,174 @@ type CrossingItem = {
     live_vibe: string | null;
   };
 };
+
+function SonarDot({ color = "#34d399", size = 7 }: { color?: string; size?: number }) {
+  const pulse = useSharedValue(0);
+
+  useEffect(() => {
+    pulse.value = 0;
+    pulse.value = withRepeat(
+      withSequence(
+        withTiming(1, { duration: 1150, easing: Easing.out(Easing.quad) }),
+        withTiming(0, { duration: 0 })
+      ),
+      -1,
+      false
+    );
+    return () => cancelAnimation(pulse);
+  }, [pulse]);
+
+  const ringStyle = useAnimatedStyle(() => ({
+    opacity: 0.75 * (1 - pulse.value),
+    transform: [{ scale: 1 + pulse.value * 1.5 }],
+  }));
+
+  return (
+    <View
+      style={{
+        width: size + 6,
+        height: size + 6,
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          {
+            position: "absolute",
+            width: size,
+            height: size,
+            borderRadius: size / 2,
+            backgroundColor: color,
+          },
+          ringStyle,
+        ]}
+      />
+      <View
+        style={{
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: color,
+        }}
+      />
+    </View>
+  );
+}
+
+function SpringAction({
+  onPress,
+  disabled,
+  className,
+  style,
+  children,
+}: {
+  onPress: () => void;
+  disabled?: boolean;
+  className?: string;
+  style?: any;
+  children: React.ReactNode;
+}) {
+  const scale = useSharedValue(1);
+  const animStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+
+  return (
+    <Animated.View style={[animStyle, style]}>
+      <Pressable
+        onPress={onPress}
+        disabled={disabled}
+        onPressIn={() => {
+          scale.value = withSpring(0.95, { damping: 16, stiffness: 320 });
+        }}
+        onPressOut={() => {
+          scale.value = withSpring(1, { damping: 14, stiffness: 260 });
+        }}
+        className={className}
+      >
+        {children}
+      </Pressable>
+    </Animated.View>
+  );
+}
+
+function AnimatedEmptyCrossings({
+  title,
+  subtitle,
+  ctaLabel,
+  onScan,
+}: {
+  title: string;
+  subtitle: string;
+  ctaLabel: string;
+  onScan: () => void;
+}) {
+  const breathe = useSharedValue(0);
+
+  useEffect(() => {
+    breathe.value = withRepeat(
+      withSequence(
+        withTiming(1, { duration: 1450, easing: Easing.inOut(Easing.sin) }),
+        withTiming(0, { duration: 1450, easing: Easing.inOut(Easing.sin) })
+      ),
+      -1,
+      false
+    );
+    return () => cancelAnimation(breathe);
+  }, [breathe]);
+
+  const haloStyle = useAnimatedStyle(() => ({
+    opacity: 0.22 + breathe.value * 0.3,
+    transform: [{ scale: 0.94 + breathe.value * 0.18 }],
+  }));
+
+  return (
+    <Animated.View entering={FadeInDown.duration(380)} className="py-20 items-center px-6">
+      <View
+        style={{ width: 96, height: 96, alignItems: "center", justifyContent: "center" }}
+        className="mb-4"
+      >
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            {
+              position: "absolute",
+              width: 96,
+              height: 96,
+              borderRadius: 48,
+              backgroundColor: "rgba(255, 0, 127, 0.2)",
+              borderWidth: 1,
+              borderColor: "rgba(255, 0, 127, 0.45)",
+            },
+            haloStyle,
+          ]}
+        />
+        <View className="h-16 w-16 rounded-full bg-pink-500/15 border border-pink-500/45 items-center justify-center">
+          <Footprints size={28} color="#FF007F" />
+        </View>
+      </View>
+      <Text className="text-white text-base font-black text-center">{title}</Text>
+      <Text className="text-zinc-400 text-xs text-center mt-1.5 max-w-xs leading-5">
+        {subtitle}
+      </Text>
+      <SpringAction
+        onPress={onScan}
+        style={{
+          marginTop: 20,
+          shadowColor: "#FF007F",
+          shadowOpacity: 0.38,
+          shadowRadius: 12,
+          elevation: 5,
+        }}
+        className="rounded-2xl bg-[#FF007F] px-6 py-3.5"
+      >
+        <Text className="text-xs font-black text-white">{ctaLabel}</Text>
+      </SpringAction>
+    </Animated.View>
+  );
+}
 
 export default function CrossedPathsScreen() {
   const router = useRouter();
@@ -127,7 +308,8 @@ export default function CrossedPathsScreen() {
           );
         } else {
           showToast(
-            res.message || (isTr ? "Arka plan takibi başlatılamadı." : "Could not start tracking."),
+            res.message ||
+              (isTr ? "Arka plan takibi başlatılamadı." : "Could not start tracking."),
             "error"
           );
         }
@@ -174,11 +356,16 @@ export default function CrossedPathsScreen() {
   return (
     <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: "#09090b" }}>
       {/* Header */}
-      <View className="flex-row items-center justify-between px-4 py-3 border-b border-zinc-900">
+      <Animated.View
+        entering={FadeInDown.duration(300)}
+        className="flex-row items-center justify-between px-4 py-3 border-b border-zinc-900"
+      >
         <View className="flex-row items-center gap-2.5 flex-1 min-w-0 pr-2">
           <Pressable
-            onPress={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/pulse" as any))}
-            className="h-10 w-10 items-center justify-center rounded-full bg-zinc-900"
+            onPress={() =>
+              router.canGoBack() ? router.back() : router.replace("/(tabs)/pulse" as any)
+            }
+            className="h-10 w-10 items-center justify-center rounded-full bg-zinc-900 border border-zinc-800 active:bg-zinc-800"
           >
             <ChevronLeft size={22} color="#ffffff" />
           </Pressable>
@@ -194,47 +381,62 @@ export default function CrossedPathsScreen() {
           </View>
         </View>
 
-        <Pressable
+        <SpringAction
           onPress={() => setLocModalOpen(true)}
-          className="h-9 px-3 flex-row items-center gap-1.5 rounded-full bg-pink-500/20 border border-pink-500/45"
+          className="h-9 px-3.5 flex-row items-center gap-1.5 rounded-full bg-pink-500/20 border border-pink-500/50"
         >
           <RefreshCw size={13} color="#f472b6" />
           <Text className="text-[11px] font-black text-pink-200">
             {isTr ? "Tara" : "Scan"}
           </Text>
-        </Pressable>
-      </View>
+        </SpringAction>
+      </Animated.View>
 
       {loading ? (
         <View className="flex-1 items-center justify-center">
-          <AppLoader size="lg" />
+          <AppLoader size="lg" accentColor="#FF007F" />
         </View>
       ) : (
         <FlatList
+          style={{ flex: 1 }}
           data={rows}
           keyExtractor={(item) => item.id}
+          showsVerticalScrollIndicator={false}
           contentContainerStyle={{ padding: 14, paddingBottom: 40, gap: 12 }}
           ListHeaderComponent={
-            <View className="rounded-3xl border border-zinc-800/90 bg-zinc-900/80 p-4 gap-2.5">
+            <Animated.View
+              entering={FadeInDown.delay(40).duration(340)}
+              className={`rounded-3xl border p-4 gap-2.5 ${
+                bgStatus.isRunning
+                  ? "border-emerald-500/40 bg-emerald-950/15"
+                  : "border-zinc-800/90 bg-zinc-900/80"
+              }`}
+            >
               <View className="flex-row items-center justify-between gap-3">
                 <View className="flex-row items-center gap-2.5 flex-1 min-w-0">
                   <View
                     className={`h-10 w-10 rounded-2xl items-center justify-center border ${
                       bgStatus.isRunning
-                        ? "bg-emerald-500/15 border-emerald-500/40"
-                        : "bg-pink-500/15 border-pink-500/35"
+                        ? "bg-emerald-500/15 border-emerald-500/45"
+                        : "bg-pink-500/15 border-pink-500/40"
                     }`}
                   >
                     <Radio size={18} color={bgStatus.isRunning ? "#34d399" : "#FF007F"} />
                   </View>
                   <View className="flex-1 min-w-0">
-                    <View className="flex-row items-center gap-2">
+                    <View className="flex-row items-center gap-1.5 flex-wrap">
+                      <SonarDot
+                        color={bgStatus.isRunning ? "#34d399" : "#FF007F"}
+                        size={6}
+                      />
                       <Text className="text-xs font-black text-white" numberOfLines={1}>
-                        {isTr ? "Pil Dostu Arka Plan Takibi" : "Battery-Friendly Background Tracking"}
+                        {isTr
+                          ? "Pil Dostu Arka Plan Takibi"
+                          : "Battery-Friendly Background Tracking"}
                       </Text>
                       {bgStatus.isRunning ? (
-                        <View className="rounded-full bg-emerald-500/20 px-2 py-0.5">
-                          <Text className="text-[9px] font-black text-emerald-300">
+                        <View className="rounded-full bg-emerald-500/20 border border-emerald-400/40 px-2 py-0.5">
+                          <Text className="text-[9px] font-black text-emerald-200">
                             {isTr ? "AKTİF" : "LIVE"}
                           </Text>
                         </View>
@@ -261,7 +463,7 @@ export default function CrossedPathsScreen() {
                   />
                 ) : null}
               </View>
-              <View className="flex-row items-center gap-1.5 rounded-xl bg-zinc-950/80 border border-zinc-800/70 px-3 py-2">
+              <View className="flex-row items-center gap-1.5 rounded-xl bg-zinc-950/85 border border-zinc-800/75 px-3 py-2">
                 <ShieldCheck size={13} color="#34d399" />
                 <Text className="text-[10px] text-zinc-400 flex-1">
                   {isTr
@@ -269,32 +471,21 @@ export default function CrossedPathsScreen() {
                     : "Location breadcrumbs auto-expire after 7 days; exact addresses are never revealed."}
                 </Text>
               </View>
-            </View>
+            </Animated.View>
           }
           ListEmptyComponent={
-            <View className="py-20 items-center px-6">
-              <View className="h-16 w-16 rounded-full bg-pink-500/15 border border-pink-500/35 items-center justify-center mb-4">
-                <Footprints size={28} color="#FF007F" />
-              </View>
-              <Text className="text-white text-base font-black text-center">
-                {isTr ? "Henüz Kesişim Kaydı Yok" : "No Crossed Paths Yet"}
-              </Text>
-              <Text className="text-zinc-400 text-xs text-center mt-1.5 max-w-xs leading-5">
-                {isTr
+            <AnimatedEmptyCrossings
+              title={isTr ? "Henüz Kesişim Kaydı Yok" : "No Crossed Paths Yet"}
+              subtitle={
+                isTr
                   ? "Konum iznini açtığında yakınından geçtiğin Dambull kullanıcıları ve kesiştiğiniz mekanlar burada görünecek."
-                  : "Enable location permission to discover people you pass by in real life."}
-              </Text>
-              <Pressable
-                onPress={() => setLocModalOpen(true)}
-                className="mt-5 rounded-2xl bg-[#FF007F] px-6 py-3"
-              >
-                <Text className="text-xs font-black text-white">
-                  {isTr ? "Konumumu Tara 📍" : "Scan My Location 📍"}
-                </Text>
-              </Pressable>
-            </View>
+                  : "Enable location permission to discover people you pass by in real life."
+              }
+              ctaLabel={isTr ? "Konumumu Tara 📍" : "Scan My Location 📍"}
+              onScan={() => setLocModalOpen(true)}
+            />
           }
-          renderItem={({ item }) => {
+          renderItem={({ item, index }) => {
             const av = optimizeImageUrl(item.user.avatar_url, "avatar");
             const uniqueSpots = Array.from(
               new Set(
@@ -306,22 +497,59 @@ export default function CrossedPathsScreen() {
             ).slice(0, 4);
 
             return (
-              <View className="rounded-3xl border border-zinc-800/90 bg-zinc-900/80 p-4 gap-3">
+              <Animated.View
+                entering={FadeInDown.delay(Math.min(index, 8) * 55).duration(360)}
+                style={{
+                  shadowColor: "#FF007F",
+                  shadowOpacity: 0.14,
+                  shadowRadius: 14,
+                  elevation: 3,
+                }}
+                className="rounded-3xl border border-pink-500/30 bg-zinc-900/85 p-4 gap-3"
+              >
                 <Pressable
                   onPress={() => router.push(`/profile/${item.user.id}` as any)}
-                  className="flex-row items-center gap-3"
+                  className="flex-row items-center gap-3 active:opacity-85"
                 >
                   <View className="relative">
-                    {av ? (
-                      <Image source={{ uri: av }} style={{ width: 56, height: 56 }} className="rounded-2xl bg-zinc-800" resizeMode="cover" />
-                    ) : (
-                      <View style={{ width: 56, height: 56 }} className="rounded-2xl bg-zinc-800 items-center justify-center">
-                        <Text className="text-lg font-black text-white">
-                          {item.user.name.slice(0, 1)}
-                        </Text>
-                      </View>
-                    )}
-                    <View className="absolute -bottom-1.5 -right-1.5 rounded-full bg-[#FF007F] px-2 py-0.5 border-2 border-zinc-900">
+                    <View
+                      style={{
+                        width: 60,
+                        height: 60,
+                        borderRadius: 18,
+                        padding: 2,
+                        borderWidth: 2,
+                        borderColor: "#FF007F",
+                        backgroundColor: "#09090b",
+                      }}
+                    >
+                      {av ? (
+                        <Image
+                          source={{ uri: av }}
+                          style={{ width: "100%", height: "100%", borderRadius: 14 }}
+                          resizeMode="cover"
+                        />
+                      ) : (
+                        <View className="w-full h-full rounded-2xl bg-zinc-800 items-center justify-center">
+                          <Text className="text-lg font-black text-white">
+                            {item.user.name.slice(0, 1)}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                    <View
+                      style={{
+                        position: "absolute",
+                        bottom: -5,
+                        right: -5,
+                        borderRadius: 999,
+                        backgroundColor: "#FF007F",
+                        paddingHorizontal: 7,
+                        paddingVertical: 2,
+                        borderWidth: 2,
+                        borderColor: "#18181b",
+                      }}
+                    >
                       <Text className="text-[10px] font-black text-white">
                         {item.crossing_count}x
                       </Text>
@@ -330,7 +558,10 @@ export default function CrossedPathsScreen() {
 
                   <View className="flex-1 min-w-0">
                     <View className="flex-row items-center gap-1.5">
-                      <Text className="text-base font-black text-white" numberOfLines={1}>
+                      <Text
+                        className="text-base font-black text-white flex-shrink"
+                        numberOfLines={1}
+                      >
                         {item.user.name}
                         {item.user.age ? `, ${item.user.age}` : ""}
                       </Text>
@@ -341,26 +572,39 @@ export default function CrossedPathsScreen() {
                         ? `Yollarınız ${item.crossing_count} kez kesişti!`
                         : `Crossed paths ${item.crossing_count} times!`}
                     </Text>
-                    <Text className="text-[11px] text-zinc-500 mt-0.5">
-                      {isTr ? "Son kesişim: " : "Last crossed: "}
-                      {formatRelativeTime(item.last_crossed_at, lang)}
-                    </Text>
+                    <View className="flex-row items-center gap-2 mt-0.5 flex-wrap">
+                      <Text className="text-[11px] text-zinc-500">
+                        {isTr ? "Son kesişim: " : "Last crossed: "}
+                        {formatRelativeTime(item.last_crossed_at, lang)}
+                      </Text>
+                      {item.user.live_vibe ? (
+                        <View className="flex-row items-center gap-1">
+                          <Sparkles size={10} color="#f472b6" />
+                          <Text className="text-[10px] font-semibold text-pink-200/85">
+                            {translateProfileOption(item.user.live_vibe, lang)}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
                   </View>
                 </Pressable>
 
                 {/* Kesişilen Noktalar & Detaylı Konum Geçmişi */}
                 <View className="rounded-2xl border border-pink-500/25 bg-zinc-950/90 p-3 gap-2">
-                  <View className="flex-row items-center justify-between">
-                    <View className="flex-row items-center gap-1.5">
+                  <View className="flex-row items-center justify-between gap-2">
+                    <View className="flex-row items-center gap-1.5 flex-1 min-w-0">
                       <View className="h-5 w-5 rounded-md bg-pink-600 items-center justify-center">
                         <XIcon size={11} color="#ffffff" strokeWidth={3} />
                       </View>
-                      <Text className="text-[11px] font-black uppercase tracking-wider text-pink-300">
+                      <Text
+                        className="text-[11px] font-black uppercase tracking-wider text-pink-300"
+                        numberOfLines={1}
+                      >
                         {isTr ? "Kesişilen Mahalle & Noktalar" : "Exact Crossing Spots"}
                       </Text>
                     </View>
                     {item.last_lat != null && item.last_lng != null ? (
-                      <Pressable
+                      <SpringAction
                         onPress={() =>
                           router.push({
                             pathname: "/(tabs)/map",
@@ -371,13 +615,13 @@ export default function CrossedPathsScreen() {
                             },
                           } as any)
                         }
-                        className="flex-row items-center gap-1 rounded-full bg-pink-500/15 border border-pink-500/35 px-2.5 py-1"
+                        className="flex-row items-center gap-1 rounded-full bg-pink-500/15 border border-pink-500/40 px-2.5 py-1"
                       >
                         <Navigation size={10} color="#f472b6" />
                         <Text className="text-[10px] font-black text-pink-200">
                           {isTr ? "Haritada Gör" : "View on Map"}
                         </Text>
-                      </Pressable>
+                      </SpringAction>
                     ) : null}
                   </View>
 
@@ -391,11 +635,17 @@ export default function CrossedPathsScreen() {
                           <View className="flex-row items-center gap-2 flex-1 min-w-0 pr-2">
                             <MapPin size={12} color="#f472b6" />
                             <Text className="text-xs font-bold text-zinc-100" numberOfLines={1}>
-                              {sp.place || item.last_location_name || item.user.city || "İstanbul"}
+                              {sp.place ||
+                                item.last_location_name ||
+                                item.user.city ||
+                                "İstanbul"}
                             </Text>
                             {sp.distance_m ? (
                               <Text className="text-[10px] font-semibold text-amber-300">
-                                ~{sp.distance_m < 1000 ? `${sp.distance_m}m` : `${(sp.distance_m / 1000).toFixed(1)}km`}
+                                ~
+                                {sp.distance_m < 1000
+                                  ? `${sp.distance_m}m`
+                                  : `${(sp.distance_m / 1000).toFixed(1)}km`}
                               </Text>
                             ) : null}
                           </View>
@@ -425,33 +675,47 @@ export default function CrossedPathsScreen() {
 
                 {/* Aksiyonlar */}
                 <View className="flex-row gap-2">
-                  <Pressable
+                  <SpringAction
                     onPress={() => void handleWave(item.user.id, item.user.name)}
-                    className="flex-1 h-10 flex-row items-center justify-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-950/30"
+                    style={{ flex: 1 }}
+                    className="h-11 flex-row items-center justify-center gap-1.5 rounded-xl border border-violet-500/45 bg-violet-950/35"
                   >
                     <Hand size={14} color="#c4b5fd" />
-                    <Text className="text-xs font-bold text-violet-200">
+                    <Text className="text-xs font-black text-violet-200">
                       {isTr ? "El Salla" : "Wave"}
                     </Text>
-                  </Pressable>
-                  <Pressable
+                  </SpringAction>
+                  <SpringAction
                     onPress={() => void handleChat(item)}
                     disabled={connectingId === item.id}
-                    className="flex-1 h-10 flex-row items-center justify-center gap-1.5 rounded-xl bg-[#FF007F]"
+                    style={{
+                      flex: 1,
+                      shadowColor: "#FF007F",
+                      shadowOpacity: 0.32,
+                      shadowRadius: 10,
+                      elevation: 4,
+                    }}
+                    className="h-11 flex-row items-center justify-center gap-1.5 rounded-xl bg-[#FF007F]"
                   >
-                    <MessageCircle size={14} color="#ffffff" />
-                    <Text className="text-xs font-black text-white">
-                      {item.thread_id || item.is_matched
-                        ? isTr
-                          ? "Sohbete Git"
-                          : "Open Chat"
-                        : isTr
-                          ? "Eşleş & Mesaj At"
-                          : "Match & Message"}
-                    </Text>
-                  </Pressable>
+                    {connectingId === item.id ? (
+                      <AppLoader size="xs" accentColor="#ffffff" />
+                    ) : (
+                      <>
+                        <MessageCircle size={14} color="#ffffff" />
+                        <Text className="text-xs font-black text-white">
+                          {item.thread_id || item.is_matched
+                            ? isTr
+                              ? "Sohbete Git"
+                              : "Open Chat"
+                            : isTr
+                              ? "Eşleş & Mesaj At"
+                              : "Match & Message"}
+                        </Text>
+                      </>
+                    )}
+                  </SpringAction>
                 </View>
-              </View>
+              </Animated.View>
             );
           }}
         />

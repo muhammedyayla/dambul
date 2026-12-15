@@ -6,8 +6,8 @@ import { useRouter } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
 import * as Linking from "expo-linking";
 import { AlertCircle, Check, ShieldCheck, X } from "lucide-react-native";
-import { API_BASE, apiFetch } from "../src/api";
-import { setToken } from "../src/auth";
+import { API_BASE, apiFetch, apiPost } from "../src/api";
+import { clearToken, setToken } from "../src/auth";
 import { useUser } from "../src/context/UserContext";
 import { useI18n } from "../src/i18n";
 import { LanguagePickerModal } from "../src/components/LanguagePickerModal";
@@ -15,6 +15,23 @@ import { LegalKvkkModal, type LegalTab } from "../src/components/LegalKvkkModal"
 import { profileComplete, type SessionUser } from "../src/types";
 
 const APP_ICON = require("../assets/icon.png");
+
+type AuthExchangeResponse = {
+  token: string;
+  user: SessionUser;
+};
+
+const inflightExchanges = new Map<string, Promise<AuthExchangeResponse>>();
+
+function exchangeCodeOnce(code: string): Promise<AuthExchangeResponse> {
+  const existing = inflightExchanges.get(code);
+  if (existing) return existing;
+  const req = apiPost<AuthExchangeResponse>("/api/auth/exchange", { code }).finally(() => {
+    setTimeout(() => inflightExchanges.delete(code), 15_000);
+  });
+  inflightExchanges.set(code, req);
+  return req;
+}
 
 // Ensures auth session finishes cleanly if redirected back
 WebBrowser.maybeCompleteAuthSession();
@@ -51,22 +68,65 @@ export default function LoginScreen() {
         navigateForUser(u);
         return true;
       }
+      if (res.status === 401 || res.status === 403) {
+        await clearToken();
+      }
     } catch {
       /* ignore */
     }
     return false;
   };
 
-  // Web Google OAuth callback dönüşünde ?token=... veya ?error=... yakala
+  const exchangeCodeAndNavigate = async (code: string): Promise<boolean> => {
+    try {
+      const res = await exchangeCodeOnce(code);
+      if (!res?.token) {
+        await clearToken();
+        return false;
+      }
+      await setToken(res.token);
+      const ok = await checkSessionAndNavigate();
+      if (!ok) {
+        await clearToken();
+        return false;
+      }
+      return true;
+    } catch {
+      await clearToken();
+      return false;
+    }
+  };
+
+  // Web Google OAuth callback dönüşünde ?code=... (tek kullanımlık), legacy ?token=... veya ?error=... yakala
   useEffect(() => {
     if (Platform.OS !== "web" || typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
+    const returnedCode = params.get("code");
     const returnedToken = params.get("token");
     const returnedError = params.get("error");
 
-    if (returnedError) {
-      setErrorBanner(returnedError);
+    if (returnedCode || returnedToken || returnedError) {
       window.history.replaceState({}, "", window.location.pathname);
+    }
+
+    if (returnedError) {
+      void clearToken();
+      setErrorBanner(returnedError);
+      return;
+    }
+
+    if (returnedCode) {
+      setLoading(true);
+      void (async () => {
+        try {
+          const ok = await exchangeCodeAndNavigate(returnedCode);
+          if (!ok) {
+            setErrorBanner(t("login.sessionFailed"));
+          }
+        } finally {
+          setLoading(false);
+        }
+      })();
       return;
     }
 
@@ -75,9 +135,9 @@ export default function LoginScreen() {
       void (async () => {
         try {
           await setToken(returnedToken);
-          window.history.replaceState({}, "", window.location.pathname);
           const ok = await checkSessionAndNavigate();
           if (!ok) {
+            await clearToken();
             setErrorBanner(t("login.sessionFailed"));
           }
         } finally {
@@ -115,27 +175,44 @@ export default function LoginScreen() {
       const result = await WebBrowser.openAuthSessionAsync(authUrl, redirectUrl);
 
       if (result.type === "success" && result.url) {
+        let code: string | null = null;
         let token: string | null = null;
+        let errParam: string | null = null;
         try {
           const urlObj = new URL(result.url);
+          code = urlObj.searchParams.get("code");
           token = urlObj.searchParams.get("token");
+          errParam = urlObj.searchParams.get("error");
         } catch {
-          const match = result.url.match(/[?&#]token=([^&#]+)/);
-          token = match ? decodeURIComponent(match[1]) : null;
+          const codeMatch = result.url.match(/[?&#]code=([^&#]+)/);
+          code = codeMatch ? decodeURIComponent(codeMatch[1]) : null;
+          const tokenMatch = result.url.match(/[?&#]token=([^&#]+)/);
+          token = tokenMatch ? decodeURIComponent(tokenMatch[1]) : null;
+          const errMatch = result.url.match(/[?&#]error=([^&#]+)/);
+          errParam = errMatch ? decodeURIComponent(errMatch[1]) : null;
         }
 
-        if (token) {
-          await setToken(token);
-          const success = await checkSessionAndNavigate();
+        if (errParam) {
+          await clearToken();
+          setErrorBanner(errParam);
+          return;
+        }
+
+        if (code) {
+          const success = await exchangeCodeAndNavigate(code);
           if (!success) {
             setErrorBanner(t("login.sessionFailed"));
           }
           return;
         }
 
-        const errorMatch = result.url.match(/[?&#]error=([^&#]+)/);
-        if (errorMatch) {
-          setErrorBanner(decodeURIComponent(errorMatch[1]));
+        if (token) {
+          await setToken(token);
+          const success = await checkSessionAndNavigate();
+          if (!success) {
+            await clearToken();
+            setErrorBanner(t("login.sessionFailed"));
+          }
           return;
         }
       } else if (result.type === "cancel" || result.type === "dismiss") {

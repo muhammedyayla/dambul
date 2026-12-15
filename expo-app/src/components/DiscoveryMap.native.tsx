@@ -7,11 +7,12 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { View, StyleSheet } from "react-native";
+import { View } from "react-native";
 import * as Haptics from "expo-haptics";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 
 const NativeWebView = WebView as unknown as React.ComponentType<any>;
+import { API_BASE } from "../api";
 import {
   clusterPoints,
   deltaToZoom,
@@ -27,6 +28,65 @@ import type {
   MapCrossing,
   MapVibe,
 } from "./DiscoveryMap.types";
+
+function getDevAllowedApiOrigin(): string {
+  if (!__DEV__ || !API_BASE) return "";
+  try {
+    const parsed = new URL(API_BASE);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.origin;
+    }
+  } catch {
+    /* ignore invalid API_BASE */
+  }
+  return "";
+}
+
+function safeImageUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f\\]/.test(trimmed)) return null;
+
+  let candidate = trimmed;
+  if (candidate.startsWith("/uploads/")) {
+    if (candidate.startsWith("//") || candidate.includes("..")) return null;
+    if (!API_BASE) return null;
+    candidate = `${API_BASE.replace(/\/+$/, "")}${candidate}`;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === "https:") {
+      return parsed.href;
+    }
+    if (__DEV__ && parsed.protocol === "http:") {
+      const host = parsed.hostname.toLowerCase();
+      if (host === "localhost" || host === "127.0.0.1") {
+        return parsed.href;
+      }
+      const devOrigin = getDevAllowedApiOrigin();
+      if (devOrigin && parsed.origin === devOrigin && parsed.pathname.startsWith("/uploads/")) {
+        return parsed.href;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isFiniteCoord(lat: unknown, lng: unknown): boolean {
+  return (
+    typeof lat === "number" &&
+    typeof lng === "number" &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
 
 function getEmojiForVibe(vibe: MapVibe): string {
   if (vibe.emoji && vibe.emoji.trim()) return vibe.emoji.trim();
@@ -48,6 +108,8 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
   const safeLat = Number.isFinite(initialLat) ? initialLat : 41.018;
   const safeLng = Number.isFinite(initialLng) ? initialLng : 29.005;
   const safeZoom = Math.max(3, Math.min(18, Number.isFinite(initialZoom) ? initialZoom : 11));
+  const isDevLiteral = __DEV__ ? "true" : "false";
+  const devApiOriginLiteral = JSON.stringify(getDevAllowedApiOrigin());
 
   return `<!DOCTYPE html>
 <html>
@@ -320,13 +382,21 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
           if (flightSeq !== id) return;
           var root = document.createElement("div");
           root.className = "dm-landing-root";
-          root.innerHTML =
-            '<div class="dm-landing-inner">' +
-            '<span class="dm-radar-ring"></span>' +
-            '<span class="dm-radar-ring dm-radar-ring-2"></span>' +
-            '<span class="dm-radar-ring dm-radar-ring-3"></span>' +
-            '<span class="dm-radar-core"></span>' +
-            '</div>';
+          var inner = document.createElement("div");
+          inner.className = "dm-landing-inner";
+          var r1 = document.createElement("span");
+          r1.className = "dm-radar-ring";
+          var r2 = document.createElement("span");
+          r2.className = "dm-radar-ring dm-radar-ring-2";
+          var r3 = document.createElement("span");
+          r3.className = "dm-radar-ring dm-radar-ring-3";
+          var core = document.createElement("span");
+          core.className = "dm-radar-core";
+          inner.appendChild(r1);
+          inner.appendChild(r2);
+          inner.appendChild(r3);
+          inner.appendChild(core);
+          root.appendChild(inner);
           landingMarker = new maplibregl.Marker({ element: root, anchor: "center" })
             .setLngLat([lng, lat])
             .addTo(map);
@@ -353,12 +423,47 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
         } catch (e) {}
       }
 
+      var IS_DEV = ${isDevLiteral};
+      var DEV_API_ORIGIN = ${devApiOriginLiteral};
+
       function esc(str) {
         return String(str || "")
           .replace(/&/g, "&amp;")
           .replace(/</g, "&lt;")
           .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;");
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function safeImgUrl(url) {
+        if (typeof url !== "string") return "";
+        var trimmed = url.trim();
+        if (!trimmed || /[\u0000-\u001f\u007f\\]/.test(trimmed)) return "";
+        try {
+          var parsed = new URL(trimmed);
+          if (parsed.protocol === "https:") return parsed.href;
+          if (IS_DEV && parsed.protocol === "http:") {
+            var host = parsed.hostname.toLowerCase();
+            if (host === "localhost" || host === "127.0.0.1") return parsed.href;
+            if (DEV_API_ORIGIN && parsed.origin === DEV_API_ORIGIN && parsed.pathname.indexOf("/uploads/") === 0) {
+              return parsed.href;
+            }
+          }
+        } catch (e) {}
+        return "";
+      }
+
+      function isValidCoord(lat, lng) {
+        return (
+          typeof lat === "number" &&
+          typeof lng === "number" &&
+          isFinite(lat) &&
+          isFinite(lng) &&
+          lat >= -90 &&
+          lat <= 90 &&
+          lng >= -180 &&
+          lng <= 180
+        );
       }
 
       function emitBounds(immediate) {
@@ -402,36 +507,65 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
       }
 
       function syncData(data) {
+        if (!data || typeof data !== "object" || Array.isArray(data)) return;
         if (!map) { pendingSync = data; return; }
         var nextKeys = new Set();
 
-        (data.clusters || []).forEach(function(entry) {
-          if (entry.kind === "single") {
+        var clusters = Array.isArray(data.clusters) ? data.clusters : [];
+        clusters.forEach(function(entry) {
+          if (!entry || typeof entry !== "object") return;
+          if (entry.kind === "single" && entry.item && typeof entry.item === "object") {
             var u = entry.item;
+            if (typeof u.id !== "string" || !u.id || !isValidCoord(u.lat, u.lng)) return;
             var key = "u-" + u.id;
             nextKeys.add(key);
-            var sig = "u:" + u.id + ":" + (u.thumb || "") + ":" + (u.verified ? 1 : 0);
+            var thumbUrl = safeImgUrl(u.thumb);
+            var verified = Boolean(u.verified);
+            var initialChar = String(u.name || "?").slice(0, 1).toUpperCase();
+            var sig = "u:" + u.id + ":" + thumbUrl + ":" + (verified ? 1 : 0) + ":" + initialChar;
             upsert(key, u.lng, u.lat, sig, function() {
               var div = document.createElement("div");
-              div.className = "dm-pin dm-user" + (u.verified ? " verified" : "");
-              div.innerHTML = u.thumb
-                ? '<img src="' + esc(u.thumb) + '" width="44" height="44" decoding="async" />'
-                : '<span>' + esc((u.name || "?").slice(0, 1)) + '</span>';
+              div.className = "dm-pin dm-user" + (verified ? " verified" : "");
+              if (thumbUrl) {
+                var img = document.createElement("img");
+                img.src = thumbUrl;
+                img.alt = "";
+                img.width = 44;
+                img.height = 44;
+                img.decoding = "async";
+                div.appendChild(img);
+              } else {
+                var sp = document.createElement("span");
+                sp.textContent = initialChar;
+                div.appendChild(sp);
+              }
               div.addEventListener("click", function(ev) {
                 ev.stopPropagation();
                 postRN({ type: "userPress", id: u.id });
               });
               return div;
             });
-          } else {
+          } else if (entry.kind === "cluster" && typeof entry.id === "string" && entry.id && isValidCoord(entry.lat, entry.lng)) {
             var cKey = entry.id;
             nextKeys.add(cKey);
-            var cSig = "c:" + entry.count + ":" + (entry.thumb || "");
+            var cThumb = safeImgUrl(entry.thumb);
+            var cCount = Math.max(0, Math.floor(Number(entry.count) || 0));
+            var cSig = "c:" + cCount + ":" + cThumb;
             upsert(cKey, entry.lng, entry.lat, cSig, function() {
               var div = document.createElement("div");
               div.className = "dm-pin dm-cluster";
-              var bg = entry.thumb ? '<img src="' + esc(entry.thumb) + '" width="44" height="44" decoding="async" />' : "";
-              div.innerHTML = bg + '<span>+' + entry.count + '</span>';
+              if (cThumb) {
+                var bgImg = document.createElement("img");
+                bgImg.src = cThumb;
+                bgImg.alt = "";
+                bgImg.width = 44;
+                bgImg.height = 44;
+                bgImg.decoding = "async";
+                div.appendChild(bgImg);
+              }
+              var countEl = document.createElement("span");
+              countEl.textContent = "+" + cCount;
+              div.appendChild(countEl);
               div.addEventListener("click", function(ev) {
                 ev.stopPropagation();
                 map.easeTo({ center: [entry.lng, entry.lat], zoom: Math.min(15.5, map.getZoom() + 2), duration: 350 });
@@ -441,19 +575,63 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
           }
         });
 
-        (data.crossings || []).forEach(function(c) {
+        var crossingsList = Array.isArray(data.crossings) ? data.crossings : [];
+        crossingsList.forEach(function(c) {
+          if (!c || typeof c !== "object" || typeof c.id !== "string" || !c.id || !isValidCoord(c.lat, c.lng)) return;
           var xKey = "x-" + c.id;
           nextKeys.add(xKey);
-          var xSig = "x:" + c.id + ":" + c.count + ":" + (c.thumb || "");
+          var xThumb = safeImgUrl(c.thumb);
+          var xCount = Math.max(0, Math.floor(Number(c.count) || 0));
+          var xSig = "x:" + c.id + ":" + xCount + ":" + xThumb;
           upsert(xKey, c.lng, c.lat, xSig, function() {
             var root = document.createElement("div");
             root.className = "dm-cross-root";
-            var av = c.thumb ? '<img class="dm-cross-av" src="' + esc(c.thumb) + '" />' : "";
-            root.innerHTML =
-              '<div class="dm-cross-inner">' +
-              '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>' +
-              '<span class="dm-cross-count">' + c.count + 'x</span>' + av +
-              '</div>';
+            var inner = document.createElement("div");
+            inner.className = "dm-cross-inner";
+
+            var svgNS = "http://www.w3.org/2000/svg";
+            var svg = document.createElementNS(svgNS, "svg");
+            svg.setAttribute("width", "20");
+            svg.setAttribute("height", "20");
+            svg.setAttribute("viewBox", "0 0 24 24");
+            svg.setAttribute("fill", "none");
+            svg.setAttribute("stroke", "#ffffff");
+            svg.setAttribute("stroke-width", "3.2");
+            svg.setAttribute("stroke-linecap", "round");
+            svg.setAttribute("stroke-linejoin", "round");
+            svg.style.pointerEvents = "none";
+
+            var l1 = document.createElementNS(svgNS, "line");
+            l1.setAttribute("x1", "18");
+            l1.setAttribute("y1", "6");
+            l1.setAttribute("x2", "6");
+            l1.setAttribute("y2", "18");
+            svg.appendChild(l1);
+
+            var l2 = document.createElementNS(svgNS, "line");
+            l2.setAttribute("x1", "6");
+            l2.setAttribute("y1", "6");
+            l2.setAttribute("x2", "18");
+            l2.setAttribute("y2", "18");
+            svg.appendChild(l2);
+
+            inner.appendChild(svg);
+
+            var countBadge = document.createElement("span");
+            countBadge.className = "dm-cross-count";
+            countBadge.textContent = xCount + "x";
+            inner.appendChild(countBadge);
+
+            if (xThumb) {
+              var avImg = document.createElement("img");
+              avImg.className = "dm-cross-av";
+              avImg.src = xThumb;
+              avImg.alt = "";
+              avImg.decoding = "async";
+              inner.appendChild(avImg);
+            }
+
+            root.appendChild(inner);
             root.addEventListener("click", function(ev) {
               ev.stopPropagation();
               postRN({ type: "crossingPress", id: c.id });
@@ -462,18 +640,27 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
           });
         });
 
-        (data.vibes || []).forEach(function(v) {
+        var vibesList = Array.isArray(data.vibes) ? data.vibes : [];
+        vibesList.forEach(function(v) {
+          if (!v || typeof v !== "object" || typeof v.id !== "string" || !v.id || !isValidCoord(v.lat, v.lng)) return;
           var vKey = "v-" + v.id;
           nextKeys.add(vKey);
-          var count = v.count || 0;
-          var vSig = "v:" + v.id + ":" + v.emoji + ":" + count;
+          var count = Math.max(0, Math.floor(Number(v.count) || 0));
+          var emojiText = String(v.emoji || "🔥").slice(0, 12);
+          var vSig = "v:" + v.id + ":" + emojiText + ":" + count;
           upsert(vKey, v.lng, v.lat, vSig, function() {
             var div = document.createElement("div");
             div.className = "dm-pin dm-emoji";
-            var badge = count > 0
-              ? '<span class="dm-emoji-badge">' + (count > 99 ? "99+" : count) + '</span>'
-              : "";
-            div.innerHTML = '<span class="dm-emoji-char">' + esc(v.emoji) + '</span>' + badge;
+            var emojiEl = document.createElement("span");
+            emojiEl.className = "dm-emoji-char";
+            emojiEl.textContent = emojiText;
+            div.appendChild(emojiEl);
+            if (count > 0) {
+              var badgeEl = document.createElement("span");
+              badgeEl.className = "dm-emoji-badge";
+              badgeEl.textContent = count > 99 ? "99+" : String(count);
+              div.appendChild(badgeEl);
+            }
             div.addEventListener("click", function(ev) {
               ev.stopPropagation();
               postRN({ type: "vibePress", id: v.id });
@@ -482,20 +669,21 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
           });
         });
 
-        if (data.dest) {
+        if (data.dest && typeof data.dest === "object" && isValidCoord(data.dest.lat, data.dest.lng)) {
           nextKeys.add("dest");
-          var dSig = "d:" + data.dest.title;
+          var destTitle = String(data.dest.title || "").slice(0, 80);
+          var dSig = "d:" + destTitle;
           upsert("dest", data.dest.lng, data.dest.lat, dSig, function() {
             var div = document.createElement("div");
             div.className = "dm-dest";
-            div.textContent = "📍 " + data.dest.title;
+            div.textContent = "📍 " + destTitle;
             return div;
           });
         }
 
-        if (data.spot) {
+        if (data.spot && typeof data.spot === "object" && isValidCoord(data.spot.lat, data.spot.lng)) {
           nextKeys.add("spot");
-          var sEmoji = data.spot.emoji || "📍";
+          var sEmoji = String(data.spot.emoji || "📍").slice(0, 12);
           upsert("spot", data.spot.lng, data.spot.lat, "s:" + sEmoji, function() {
             var div = document.createElement("div");
             div.className = "dm-spot";
@@ -512,30 +700,50 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
         });
       }
 
-      function handleMsg(raw) {
+      function handleMsg(event) {
         try {
-          var msg = typeof raw === "string" ? JSON.parse(raw) : raw;
-          if (!msg || !msg.type) return;
+          if (!event) return;
+          if (
+            typeof event.origin === "string" &&
+            event.origin !== "" &&
+            event.origin !== "null" &&
+            event.origin !== "about:blank"
+          ) {
+            return;
+          }
+          var raw = event.data;
+          if (typeof raw !== "string" || raw.length === 0 || raw.length > 500000) return;
+          var msg = JSON.parse(raw);
+          if (!msg || typeof msg !== "object" || Array.isArray(msg) || typeof msg.type !== "string") {
+            return;
+          }
           if (msg.type === "sync") {
+            if (!msg.payload || typeof msg.payload !== "object" || Array.isArray(msg.payload)) return;
             syncData(msg.payload);
           } else if (msg.type === "flyTo" && map) {
+            if (!isValidCoord(msg.lat, msg.lng)) return;
+            var flyZoom = msg.zoom == null ? 13 : Number(msg.zoom);
+            if (!isFinite(flyZoom)) return;
             clearFlight(true);
             postRN({ type: "flightPhase", id: ++flightSeq, phase: "idle" });
             map.easeTo({
               center: [msg.lng, msg.lat],
-              zoom: Math.max(2, Math.min(18, msg.zoom || 13)),
+              zoom: Math.max(2, Math.min(18, flyZoom)),
               bearing: 0,
               pitch: 0,
               duration: 420
             });
           } else if (msg.type === "cinematicFlyTo" && map) {
-            runCinematicFlight(msg.lat, msg.lng, msg.zoom);
+            if (!isValidCoord(msg.lat, msg.lng)) return;
+            var cinZoom = msg.zoom == null ? 13.5 : Number(msg.zoom);
+            if (!isFinite(cinZoom)) return;
+            runCinematicFlight(msg.lat, msg.lng, cinZoom);
           }
         } catch (e) {}
       }
 
-      window.addEventListener("message", function(e) { handleMsg(e.data); });
-      document.addEventListener("message", function(e) { handleMsg(e.data); });
+      window.addEventListener("message", handleMsg);
+      document.addEventListener("message", handleMsg);
 
       function boot() {
         if (typeof maplibregl === "undefined") {
@@ -686,7 +894,7 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
                   lat: entry.item.lat,
                   lng: entry.item.lng,
                   verified: Boolean(entry.item.is_verified),
-                  thumb: optimizeImageUrl(entry.item.avatar_url, "pin"),
+                  thumb: safeImageUrl(optimizeImageUrl(entry.item.avatar_url, "pin")),
                 },
               }
             : {
@@ -694,8 +902,8 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
                 id: entry.id,
                 lat: entry.lat,
                 lng: entry.lng,
-                count: entry.count,
-                thumb: optimizeImageUrl(entry.items[0]?.avatar_url, "pin"),
+                count: Math.max(0, Math.floor(Number(entry.count) || 0)),
+                thumb: safeImageUrl(optimizeImageUrl(entry.items[0]?.avatar_url, "pin")),
               }
         ),
         vibes: visibleVibes.map((v) => ({
@@ -703,14 +911,14 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
           lat: v.lat,
           lng: v.lng,
           emoji: getEmojiForVibe(v),
-          count: v.message_count || 0,
+          count: Math.max(0, Math.floor(Number(v.message_count) || 0)),
         })),
         crossings: visibleCrossings.map((c) => ({
           id: c.id,
           lat: c.last_lat,
           lng: c.last_lng,
-          count: c.crossing_count,
-          thumb: optimizeImageUrl(c.user.avatar_url, "pin"),
+          count: Math.max(0, Math.floor(Number(c.crossing_count) || 0)),
+          thumb: safeImageUrl(optimizeImageUrl(c.user.avatar_url, "pin")),
         })),
         dest: destinationMarker
           ? {
@@ -764,36 +972,65 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
     const handleMessage = useCallback(
       (event: WebViewMessageEvent) => {
         try {
-          const msg = JSON.parse(event.nativeEvent.data);
+          const raw = event?.nativeEvent?.data;
+          if (typeof raw !== "string" || raw.length === 0 || raw.length > 100000) return;
+          const msg = JSON.parse(raw);
+          if (!msg || typeof msg !== "object" || Array.isArray(msg) || typeof msg.type !== "string") {
+            return;
+          }
           if (msg.type === "ready") {
             readyRef.current = true;
             setMapReady(true);
             pushSyncToWebView();
-          } else if (msg.type === "bounds" && msg.bounds) {
-            setBounds(msg.bounds);
-            onBoundsChangeRef.current?.(msg.bounds);
-          } else if (msg.type === "userPress" && msg.id) {
+          } else if (msg.type === "bounds" && msg.bounds && typeof msg.bounds === "object") {
+            const b = msg.bounds;
+            if (
+              typeof b.minLat === "number" &&
+              typeof b.maxLat === "number" &&
+              typeof b.minLng === "number" &&
+              typeof b.maxLng === "number" &&
+              typeof b.latitudeDelta === "number" &&
+              typeof b.longitudeDelta === "number" &&
+              Number.isFinite(b.minLat) &&
+              Number.isFinite(b.maxLat) &&
+              Number.isFinite(b.minLng) &&
+              Number.isFinite(b.maxLng) &&
+              Number.isFinite(b.latitudeDelta) &&
+              Number.isFinite(b.longitudeDelta)
+            ) {
+              const cleanBounds: MapBounds = {
+                minLat: b.minLat,
+                maxLat: b.maxLat,
+                minLng: b.minLng,
+                maxLng: b.maxLng,
+                latitudeDelta: b.latitudeDelta,
+                longitudeDelta: b.longitudeDelta,
+              };
+              setBounds(cleanBounds);
+              onBoundsChangeRef.current?.(cleanBounds);
+            }
+          } else if (msg.type === "userPress" && typeof msg.id === "string" && msg.id.length > 0 && msg.id.length <= 128) {
             onUserPressRef.current(msg.id);
-          } else if (msg.type === "vibePress" && msg.id) {
+          } else if (msg.type === "vibePress" && typeof msg.id === "string" && msg.id.length > 0 && msg.id.length <= 128) {
             onVibePressRef.current(msg.id);
-          } else if (msg.type === "crossingPress" && msg.id) {
+          } else if (msg.type === "crossingPress" && typeof msg.id === "string" && msg.id.length > 0 && msg.id.length <= 128) {
             const found = crossingsRef.current.find((c) => c.id === msg.id);
             if (found) onCrossingPressRef.current?.(found);
-          } else if (msg.type === "mapPress") {
+          } else if (msg.type === "mapPress" && isFiniteCoord(msg.lat, msg.lng)) {
             onMapPressRef.current?.({ lat: msg.lat, lng: msg.lng });
           } else if (msg.type === "flightPhase") {
             if (msg.phase === "idle") {
               setFlightState(null);
-            } else {
+            } else if (msg.phase === "zoomout" || msg.phase === "flying" || msg.phase === "landing") {
               if (msg.phase === "landing") {
                 void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
               }
               setFlightState({
                 id: Number(msg.id) || Date.now(),
                 phase: msg.phase,
-                bearingDeg: Number(msg.bearingDeg) || 35,
+                bearingDeg: Number.isFinite(Number(msg.bearingDeg)) ? Number(msg.bearingDeg) : 35,
                 isShort: Boolean(msg.isShort),
-                flightDurationMs: Number(msg.flightDurationMs) || 1500,
+                flightDurationMs: Number.isFinite(Number(msg.flightDurationMs)) ? Number(msg.flightDurationMs) : 1500,
               });
             }
           }
@@ -804,12 +1041,30 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
       [pushSyncToWebView]
     );
 
+    const handleShouldStartLoadWithRequest = useCallback((req: { url?: string }) => {
+      const url = typeof req?.url === "string" ? req.url : "";
+      return url === "about:blank" || url.startsWith("data:text/html");
+    }, []);
+
     return (
-      <View style={[StyleSheet.absoluteFill, { backgroundColor: "#09090b" }]}>
+      <View
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: "#09090b",
+        }}
+      >
         <NativeWebView
           ref={webViewRef}
           source={htmlSource}
-          originWhitelist={["*"]}
+          originWhitelist={["about:blank", "https://*", "http://localhost*", "http://127.0.0.1*"]}
+          allowFileAccess={false}
+          allowFileAccessFromFileURLs={false}
+          allowUniversalAccessFromFileURLs={false}
+          onShouldStartLoadWithRequest={handleShouldStartLoadWithRequest}
           onMessage={handleMessage}
           javaScriptEnabled
           domStorageEnabled

@@ -1,28 +1,39 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { View, Text, Pressable } from "react-native";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { View, Text, Image } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { ChevronLeft, BadgeCheck, RefreshCw } from "lucide-react-native";
+import { ChevronLeft, BadgeCheck, RefreshCw, Sparkles } from "lucide-react-native";
 import { apiGet, apiPost } from "../../src/api";
 import { useUser } from "../../src/context/UserContext";
 import { useI18n } from "../../src/i18n";
+import { optimizeImageUrl } from "../../src/lib/imageUrl";
+import { computeVibeCompatibility } from "../../src/lib/vibeCompatibility";
 import { ProfileDetailView, ProfileDetailUser } from "../../src/components/ProfileDetailView";
 import { AppLoader } from "../../src/components/AppLoader";
+import { FadeSlideIn, SpringPressable } from "../../src/components/MotionPrimitives";
 
 export default function ProfileScreen() {
   const { userId } = useLocalSearchParams<{ userId?: string }>();
   const router = useRouter();
   const { user: currentUser, refreshUser, showToast } = useUser();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [profile, setProfile] = useState<ProfileDetailUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [currentVote, setCurrentVote] = useState<"like" | "pass" | null>(null);
 
+  const handleGoBack = useCallback(() => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace("/(tabs)/map" as any);
+    }
+  }, [router]);
+
   const loadProfile = useCallback(async () => {
     if (!userId) {
       setLoading(false);
-      setErrorMsg("Geçersiz profil bağlantısı.");
+      setErrorMsg(lang === "tr" ? "Geçersiz profil bağlantısı." : "Invalid profile link.");
       return;
     }
 
@@ -46,15 +57,32 @@ export default function ProfileScreen() {
       setCurrentVote(prof.existing_vote || null);
       void apiPost("/api/profile-views", { viewed_id: userId }).catch(() => undefined);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Profil yüklenemedi.");
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : lang === "tr"
+            ? "Profil yüklenemedi."
+            : "Could not load profile."
+      );
     } finally {
       setLoading(false);
     }
-  }, [userId, currentUser, refreshUser, router]);
+  }, [userId, currentUser, refreshUser, router, lang]);
 
   useEffect(() => {
     void loadProfile();
   }, [loadProfile]);
+
+  const compatibility = useMemo(
+    () => (profile ? computeVibeCompatibility(currentUser, profile) : null),
+    [currentUser, profile]
+  );
+
+  const headerAvatarUri = useMemo(() => {
+    if (!profile) return null;
+    const raw = profile.photos?.[0] || profile.first_photo || profile.avatar_url;
+    return optimizeImageUrl(raw, "avatar") || raw || null;
+  }, [profile]);
 
   const handleReVote = async (type: "like" | "pass") => {
     if (!profile) return;
@@ -81,14 +109,15 @@ export default function ProfileScreen() {
 
   if (loading) {
     return (
-      <SafeAreaView edges={["top"]} className="flex-1 bg-zinc-950 px-3 pt-3">
-        <View className="flex-row items-center justify-between px-1 pb-3">
-          <Pressable
-            onPress={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/map"))}
-            className="h-10 w-10 items-center justify-center rounded-full bg-zinc-900"
+      <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: "#09090b" }}>
+        <View className="flex-row items-center justify-between px-4 py-3 border-b border-zinc-900">
+          <SpringPressable
+            onPress={handleGoBack}
+            haptic="light"
+            className="h-10 w-10 items-center justify-center rounded-full border border-zinc-800 bg-zinc-900"
           >
-            <ChevronLeft size={22} color="#ffffff" />
-          </Pressable>
+            <ChevronLeft size={21} color="#ffffff" />
+          </SpringPressable>
           <Text className="text-sm font-bold text-zinc-400">{t("profile.loading")}</Text>
           <View className="w-10" />
         </View>
@@ -101,54 +130,123 @@ export default function ProfileScreen() {
 
   if (!profile) {
     return (
-      <SafeAreaView className="flex-1 bg-zinc-950 items-center justify-center p-6">
-        <Text className="text-white text-lg font-black">{t("profile.notFound")}</Text>
-        <Text className="text-zinc-400 text-sm text-center mt-2 max-w-xs">
-          {errorMsg || t("profile.notFound")}
-        </Text>
-        <View className="flex-row gap-3 mt-6">
-          <Pressable
-            onPress={() => void loadProfile()}
-            className="flex-row items-center gap-2 rounded-2xl bg-violet-600 px-5 py-3 active:bg-violet-700"
-          >
-            <RefreshCw size={16} color="#ffffff" />
-            <Text className="text-white text-xs font-bold">{t("common.retry")}</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/map"))}
-            className="rounded-2xl bg-zinc-800 px-5 py-3 active:bg-zinc-700"
-          >
-            <Text className="text-white text-xs font-bold">{t("common.back")}</Text>
-          </Pressable>
-        </View>
+      <SafeAreaView
+        edges={["top"]}
+        style={{
+          flex: 1,
+          backgroundColor: "#09090b",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 24,
+        }}
+      >
+        <FadeSlideIn duration={280} className="items-center">
+          <Text className="text-white text-lg font-black text-center">{t("profile.notFound")}</Text>
+          <Text className="text-zinc-400 text-sm text-center mt-2 max-w-xs leading-5">
+            {errorMsg || t("profile.notFound")}
+          </Text>
+          <View className="flex-row gap-3 mt-6">
+            <SpringPressable
+              onPress={() => void loadProfile()}
+              haptic="light"
+              className="flex-row items-center gap-2 rounded-2xl bg-[#FF007F] px-5 py-3"
+            >
+              <RefreshCw size={15} color="#ffffff" />
+              <Text className="text-white text-xs font-black">{t("common.retry")}</Text>
+            </SpringPressable>
+            <SpringPressable
+              onPress={handleGoBack}
+              haptic="light"
+              className="rounded-2xl border border-zinc-800 bg-zinc-900 px-5 py-3"
+            >
+              <Text className="text-zinc-200 text-xs font-bold">{t("common.back")}</Text>
+            </SpringPressable>
+          </View>
+        </FadeSlideIn>
       </SafeAreaView>
     );
   }
 
   return (
     <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: "#09090b" }}>
-      <View className="flex-row items-center justify-between px-4 py-3 border-b border-zinc-900 bg-zinc-950">
-        <Pressable
-          onPress={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/map"))}
-          className="h-10 w-10 items-center justify-center rounded-full bg-zinc-900 active:bg-zinc-800"
+      {/* Polished Profile Header */}
+      <View
+        className="flex-row items-center justify-between px-3.5 py-2.5 border-b border-zinc-900"
+        style={{ backgroundColor: "#09090b" }}
+      >
+        <SpringPressable
+          onPress={handleGoBack}
+          haptic="light"
+          hitSlop={8}
+          className="h-10 w-10 items-center justify-center rounded-full border border-zinc-800 bg-zinc-900"
         >
-          <ChevronLeft size={22} color="#ffffff" />
-        </Pressable>
-        <View className="flex-row items-center gap-1.5">
-          <Text className="text-base font-black text-white">{profile.name}</Text>
-          {profile.is_verified ? <BadgeCheck size={17} color="#38bdf8" /> : null}
+          <ChevronLeft size={21} color="#ffffff" />
+        </SpringPressable>
+
+        <View className="flex-1 flex-row items-center justify-center gap-2 px-2">
+          {headerAvatarUri ? (
+            <Image
+              source={{ uri: headerAvatarUri }}
+              style={{
+                width: 30,
+                height: 30,
+                borderRadius: 999,
+                borderWidth: 1.5,
+                borderColor: "rgba(255, 0, 127, 0.7)",
+              }}
+            />
+          ) : null}
+          <View style={{ maxWidth: 180 }}>
+            <View className="flex-row items-center gap-1">
+              <Text className="text-sm font-black text-white" numberOfLines={1}>
+                {profile.name}
+                {profile.age != null ? `, ${profile.age}` : ""}
+              </Text>
+              {profile.is_verified ? <BadgeCheck size={15} color="#38bdf8" /> : null}
+            </View>
+            {profile.city ? (
+              <Text className="text-[10px] font-semibold text-zinc-400" numberOfLines={1}>
+                {profile.city}
+              </Text>
+            ) : null}
+          </View>
         </View>
-        <View className="w-10" />
+
+        {compatibility ? (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              paddingHorizontal: 9,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: "rgba(167, 139, 250, 0.48)",
+              backgroundColor: "rgba(139, 92, 246, 0.16)",
+            }}
+          >
+            <Sparkles size={11} color="#ddd6fe" />
+            <Text style={{ fontSize: 11, fontWeight: "900", color: "#ede9fe" }}>
+              %{compatibility.score}
+            </Text>
+          </View>
+        ) : (
+          <View className="w-10" />
+        )}
       </View>
 
-      <ProfileDetailView
-        user={profile}
-        existingVote={currentVote}
-        onReVote={handleReVote}
-        onBlockSuccess={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/map"))}
-        onReportSuccess={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/map"))}
-        contentPaddingBottom={40}
-      />
+      {/* Scrollable Profile Detail Body */}
+      <View style={{ flex: 1 }}>
+        <ProfileDetailView
+          user={profile}
+          existingVote={currentVote}
+          onReVote={handleReVote}
+          onBlockSuccess={handleGoBack}
+          onReportSuccess={handleGoBack}
+          contentPaddingBottom={44}
+        />
+      </View>
     </SafeAreaView>
   );
 }

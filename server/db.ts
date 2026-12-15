@@ -160,6 +160,7 @@ export async function initSchema(): Promise<void> {
       is_dummy BOOLEAN NOT NULL DEFAULT FALSE,
       password_hash TEXT,
       read_receipts_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      token_version INT NOT NULL DEFAULT 1,
       free_now_until TIMESTAMPTZ,
       free_now_activity TEXT,
       last_active_at TIMESTAMPTZ DEFAULT NOW(),
@@ -171,6 +172,7 @@ export async function initSchema(): Promise<void> {
       from_user UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       to_user UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       type TEXT NOT NULL,
+      note TEXT,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       UNIQUE(from_user, to_user)
     );
@@ -186,6 +188,8 @@ export async function initSchema(): Promise<void> {
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       user_a UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       user_b UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      closed_at TIMESTAMPTZ,
+      closed_by UUID REFERENCES users(id) ON DELETE SET NULL,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       CONSTRAINT chat_users_ordered CHECK (user_a::text < user_b::text),
       UNIQUE(user_a, user_b)
@@ -317,6 +321,39 @@ export async function initSchema(): Promise<void> {
       updated_at TIMESTAMPTZ DEFAULT NOW(),
       UNIQUE(user_id, prompt_key)
     );
+    CREATE TABLE IF NOT EXISTS admin_audit_logs (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      admin_id UUID REFERENCES users(id) ON DELETE SET NULL,
+      action TEXT NOT NULL,
+      target_id TEXT,
+      details JSONB,
+      ip TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS chat_spark_games (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      thread_id UUID NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
+      question_ids JSONB NOT NULL,
+      user_a_answers JSONB,
+      user_b_answers JSONB,
+      status TEXT NOT NULL DEFAULT 'waiting',
+      sync_score INT,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS date_proposals (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      thread_id UUID NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
+      proposer_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      activity TEXT NOT NULL,
+      activity_emoji TEXT NOT NULL DEFAULT '☕',
+      time_slot TEXT NOT NULL,
+      spot_name TEXT,
+      note TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
   `);
 
   const migrations = [
@@ -366,6 +403,10 @@ export async function initSchema(): Promise<void> {
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_dummy BOOLEAN NOT NULL DEFAULT FALSE`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS read_receipts_enabled BOOLEAN NOT NULL DEFAULT TRUE`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 1`,
+    `ALTER TABLE likes ADD COLUMN IF NOT EXISTS note TEXT`,
+    `ALTER TABLE chat_threads ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ`,
+    `ALTER TABLE chat_threads ADD COLUMN IF NOT EXISTS closed_by UUID REFERENCES users(id) ON DELETE SET NULL`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMPTZ DEFAULT NOW()`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`,
@@ -389,6 +430,9 @@ export async function initSchema(): Promise<void> {
     `CREATE INDEX IF NOT EXISTS idx_ulh_time_geo ON user_location_history(recorded_at DESC, lat, lng)`,
     `CREATE INDEX IF NOT EXISTS idx_daily_scratches_user ON daily_scratches(user_id, scratch_date DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_blind_vibe_prompt ON blind_vibe_answers(prompt_key, updated_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created ON admin_audit_logs(created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_chat_spark_games_thread ON chat_spark_games(thread_id, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_date_proposals_thread ON date_proposals(thread_id, created_at DESC)`,
     // Kaldırılan Spotify entegrasyonu kolonlarını mevcut kullanıcı verilerini bozmadan temizle
     `ALTER TABLE user_profiles DROP COLUMN IF EXISTS spotify_id`,
     `ALTER TABLE user_profiles DROP COLUMN IF EXISTS spotify_display_name`,
