@@ -9,11 +9,11 @@ import {
   FlatList,
   KeyboardAvoidingView,
   Platform,
-  ActivityIndicator,
   useWindowDimensions,
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import * as Location from "expo-location";
 import {
   MapPin,
   Search,
@@ -52,7 +52,7 @@ import { DiscoveryMap } from "../../src/components/DiscoveryMap";
 import { EmojiChatModal } from "../../src/components/EmojiChatModal";
 import { LocationPermissionModal } from "../../src/components/LocationPermissionModal";
 import { ProfileDetailView, type ProfileDetailUser } from "../../src/components/ProfileDetailView";
-import { ProfileCardSkeleton } from "../../src/components/Skeleton";
+import { AppLoader } from "../../src/components/AppLoader";
 import { ProfileCompletionBanner } from "../../src/components/ProfileCompletionBanner";
 import type {
   DestinationPin,
@@ -345,9 +345,7 @@ export default function MapScreen() {
       if (openingCrossingChat) return;
       setOpeningCrossingChat(true);
       try {
-        const res = await apiPost<{ thread_id: string }>("/api/chat/threads", {
-          other_user_id: c.user.id,
-        });
+        const res = await apiPost<{ thread_id: string }>(`/api/crossings/${c.id}/connect`, {});
         if (res.thread_id) {
           setSelectedCrossing(null);
           router.push(`/chat/${res.thread_id}` as any);
@@ -736,16 +734,60 @@ export default function MapScreen() {
     [viewMode]
   );
 
-  const returnToUserLocation = useCallback(() => {
-    const lat = user?.lat ?? 41.018;
-    const lng = user?.lng ?? 29.005;
+  const returnToUserLocation = useCallback(async () => {
+    let lat = user?.lat ?? 41.018;
+    let lng = user?.lng ?? 29.005;
     setSelectedLocationLabel(user?.city || t("map.istanbulAll"));
     setDestinationMarker(null);
     setSearchModalOpen(false);
     if (viewMode === "grid") setViewMode("map");
+
+    // İzin zaten verilmişse cihazın güncel gerçek GPS koordinatını hızlıca oku
+    try {
+      if (Platform.OS === "web") {
+        if (typeof navigator !== "undefined" && navigator.geolocation) {
+          const fresh = await new Promise<GeolocationPosition | null>((resolve) => {
+            const timer = setTimeout(() => resolve(null), 1600);
+            navigator.geolocation.getCurrentPosition(
+              (pos) => {
+                clearTimeout(timer);
+                resolve(pos);
+              },
+              () => {
+                clearTimeout(timer);
+                resolve(null);
+              },
+              { enableHighAccuracy: false, timeout: 1500, maximumAge: 60000 }
+            );
+          });
+          if (fresh) {
+            lat = fresh.coords.latitude;
+            lng = fresh.coords.longitude;
+          }
+        }
+      } else {
+        const perm = await Location.getForegroundPermissionsAsync();
+        if (perm.status === "granted") {
+          const quick =
+            (await Location.getLastKnownPositionAsync({ maxAge: 120000 })) ||
+            (await Promise.race([
+              Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+              new Promise<null>((r) => setTimeout(() => r(null), 1800)),
+            ]));
+          if (quick) {
+            lat = quick.coords.latitude;
+            lng = quick.coords.longitude;
+          }
+        }
+      }
+    } catch {
+      /* fallback to user profile coords */
+    }
+
+    const targetZoom = Math.max(13.5, initialZoom);
     setTimeout(() => {
-      mapRef.current?.flyTo(lat, lng, { zoom: initialZoom });
-    }, 100);
+      mapRef.current?.cinematicFlyToLocation(lat, lng, targetZoom);
+    }, 80);
   }, [user?.lat, user?.lng, user?.city, viewMode, initialZoom, t]);
 
   const rollDiceRandomCity = useCallback(() => {
@@ -1092,7 +1134,7 @@ export default function MapScreen() {
                 className="flex-row items-center gap-1.5 h-10 rounded-xl bg-emerald-600 px-3.5 active:bg-emerald-700"
               >
                 {submittingVibe ? (
-                  <ActivityIndicator size="small" color="#ffffff" />
+                  <AppLoader size="xs" accentColor="#34d399" />
                 ) : (
                   <>
                     <Send size={13} color="#ffffff" />
@@ -1112,7 +1154,7 @@ export default function MapScreen() {
         style={{ zIndex: 40 }}
       >
         <Pressable
-          onPress={returnToUserLocation}
+          onPress={() => void returnToUserLocation()}
           className="h-12 w-12 items-center justify-center rounded-full border border-violet-500/50 bg-zinc-950/95 active:scale-95"
         >
           <Crosshair size={20} color="#c4b5fd" strokeWidth={2.2} />
@@ -1224,7 +1266,7 @@ export default function MapScreen() {
             </View>
 
             <Pressable
-              onPress={returnToUserLocation}
+              onPress={() => void returnToUserLocation()}
               className="flex-row items-center justify-between px-4 py-3 bg-violet-950/20 border-b border-violet-900/30"
             >
               <View className="flex-row items-center gap-3 flex-1 min-w-0">
@@ -1255,10 +1297,7 @@ export default function MapScreen() {
               ListEmptyComponent={
                 <View className="py-20 items-center">
                   {searchingLocations ? (
-                    <>
-                      <ActivityIndicator size="small" color="#a78bfa" />
-                      <Text className="text-zinc-500 text-sm mt-3">{t("map.searching")}</Text>
-                    </>
+                    <AppLoader size="md" accentColor="#a78bfa" subtitle={t("map.searching")} />
                   ) : (
                     <Text className="text-zinc-500 text-base font-semibold">
                       {locationSearchError ?? t("map.noResults")}
@@ -1353,7 +1392,7 @@ export default function MapScreen() {
 
               {loadingVibes ? (
                 <View className="flex-1 items-center justify-center">
-                  <ActivityIndicator size="large" color="#6ee7b7" />
+                  <AppLoader size="lg" accentColor="#34d399" />
                 </View>
               ) : (
                 <FlatList
@@ -1555,7 +1594,7 @@ export default function MapScreen() {
                   }`}
                 >
                   {submittingVibe ? (
-                    <ActivityIndicator color="#ffffff" />
+                    <AppLoader size="xs" accentColor="#34d399" />
                   ) : (
                     <Text className="text-base font-black text-white">
                       {vibeEmoji} {t("map.dropEmojiBtn")}
@@ -1603,7 +1642,7 @@ export default function MapScreen() {
                 ListEmptyComponent={
                   <View className="items-center py-16">
                     {searchingPickerLocations ? (
-                      <ActivityIndicator size="small" color="#6ee7b7" />
+                      <AppLoader size="sm" accentColor="#34d399" />
                     ) : (
                       <Text className="text-sm font-semibold text-zinc-400">
                         {pickerSearchError ?? t("map.noResults")}
@@ -1656,18 +1695,18 @@ export default function MapScreen() {
           if (updatedUser) setUser(updatedUser);
           if (city) setSelectedLocationLabel(city);
           setDestinationMarker(null);
-          mapRef.current?.flyTo(lat, lng, { zoom: 13 });
-          void apiPost<{ crossings_detected?: number }>("/api/location/ping", {
+          mapRef.current?.cinematicFlyToLocation(lat, lng, 13.5);
+          void apiPost<{ newCrossings?: number }>("/api/location/ping", {
             lat,
             lng,
             location_name: city || undefined,
           })
             .then((res) => {
-              if (res?.crossings_detected && res.crossings_detected > 0) {
+              if (res?.newCrossings && res.newCrossings > 0) {
                 showToast(
                   lang === "tr"
-                    ? `🧭 ${res.crossings_detected} kişiyle yolun kesişti!`
-                    : `🧭 You crossed paths with ${res.crossings_detected} people!`,
+                    ? `🧭 ${res.newCrossings} kişiyle yolun kesişti!`
+                    : `🧭 You crossed paths with ${res.newCrossings} people!`,
                   "success"
                 );
               }
@@ -1713,8 +1752,8 @@ export default function MapScreen() {
           </View>
 
           {loadingProfileModal || !selectedProfile ? (
-            <View className="flex-1 px-3 pt-3">
-              <ProfileCardSkeleton />
+            <View className="flex-1 items-center justify-center">
+              <AppLoader size="lg" />
             </View>
           ) : (
             <View className="flex-1">
@@ -1899,7 +1938,7 @@ export default function MapScreen() {
                     className="flex-[1.5] h-12 flex-row items-center justify-center gap-2 rounded-2xl bg-[#FF007F] active:opacity-90"
                   >
                     {openingCrossingChat ? (
-                      <ActivityIndicator color="#ffffff" size="small" />
+                      <AppLoader size="xs" accentColor="#ffffff" />
                     ) : (
                       <>
                         <MessageCircle size={17} color="#ffffff" />

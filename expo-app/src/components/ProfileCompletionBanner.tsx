@@ -25,13 +25,6 @@ export function ProfileCompletionBanner({
         ),
         label: "Yaşam tarzı detaylarını ekle",
       },
-      {
-        done: Boolean(
-          (user.spotify_username && user.spotify_username.trim().length > 0) ||
-            (user.music_genres && user.music_genres.length > 0)
-        ),
-        label: "Spotify hesabını bağla",
-      },
     ];
     const doneCount = checks.filter((c) => c.done).length;
     const missingSteps = checks.length - doneCount;

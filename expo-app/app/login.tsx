@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { View, Text, Pressable, ActivityIndicator, Image, Platform } from "react-native";
+import { View, Text, Pressable, Image, Platform } from "react-native";
+import { AppLoader } from "../src/components/AppLoader";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
@@ -223,7 +224,7 @@ export default function LoginScreen() {
             className="h-14 w-full flex-row items-center justify-center gap-2.5 rounded-2xl bg-white active:bg-zinc-200"
           >
             {loading ? (
-              <ActivityIndicator color="#09090b" />
+              <AppLoader size="xs" accentColor="#FF007F" />
             ) : (
               <>
                 <Text className="text-base font-black text-zinc-900">G</Text>

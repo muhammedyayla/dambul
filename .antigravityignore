@@ -1,0 +1,41 @@
+# Antigravity Ignore — Ağır bağımlılık, derleme çıktısı ve medya dosyalarını indeksleme dışı bırak
+node_modules/
+expo-app/node_modules/
+server/node_modules/
+.expo/
+expo-app/.expo/
+dist/
+build/
+android/build/
+ios/Pods/
+uploads/
+.git/
+
+# Lock ve büyük otomatik dosyalar
+package-lock.json
+expo-app/package-lock.json
+server/package-lock.json
+yarn.lock
+pnpm-lock.yaml
+*.lock
+
+# Eski terk edilmiş Flutter taslak hafızası
+.agent/
+
+# Medya & ikili dosyalar
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.ico
+*.mp4
+*.mov
+*.mp3
+*.wav
+*.pdf
+*.zip
+*.ttf
+*.otf
+*.woff
+*.woff2

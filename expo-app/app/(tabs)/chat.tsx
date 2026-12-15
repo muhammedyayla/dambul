@@ -14,7 +14,7 @@ import { useUser } from "../../src/context/UserContext";
 import { useI18n } from "../../src/i18n";
 import { formatRelativeTime } from "../../src/lib/time";
 import { optimizeImageUrl } from "../../src/lib/imageUrl";
-import { ListRowSkeleton } from "../../src/components/Skeleton";
+import { AppLoader } from "../../src/components/AppLoader";
 
 type ThreadRow = {
   thread_id: string;
@@ -75,7 +75,9 @@ export default function ChatListScreen() {
       </View>
 
       {loading ? (
-        <ListRowSkeleton count={5} />
+        <View className="flex-1 items-center justify-center">
+          <AppLoader size="lg" />
+        </View>
       ) : (
         <FlatList
           data={rows}

@@ -8,7 +8,6 @@ import {
   Image,
   Switch,
   Modal,
-  ActivityIndicator,
   Alert,
   PanResponder,
   useWindowDimensions,
@@ -46,7 +45,6 @@ import {
   MapPin,
   FileText,
   Trash2,
-  Music,
 } from "lucide-react-native";
 import { apiDelete, apiGet, apiPatch, apiPost, ApiError } from "../src/api";
 import { useUser } from "../src/context/UserContext";
@@ -54,7 +52,7 @@ import { useI18n } from "../src/i18n";
 import { translateProfileOption } from "../src/i18n/profileOptionTranslations";
 import { optimizeImageUrl } from "../src/lib/imageUrl";
 import type { SessionUser } from "../src/types";
-import { BrandedLoader } from "../src/components/BrandedLoader";
+import { AppLoader } from "../src/components/AppLoader";
 import { LegalKvkkModal } from "../src/components/LegalKvkkModal";
 import { LocationPermissionModal } from "../src/components/LocationPermissionModal";
 import { PersonalitySliders } from "../src/components/PersonalitySliders";
@@ -501,7 +499,7 @@ export default function SettingsScreen() {
   const moodEmoji = user?.live_vibe?.split(" ")[0];
 
   if (initialLoading && !user) {
-    return <BrandedLoader label={t("settings.title")} subtitle={t("settings.opening")} size={80} />;
+    return <AppLoader fullScreen label={t("settings.title")} subtitle={t("settings.opening")} size="lg" />;
   }
 
   if (!user) {
@@ -957,34 +955,6 @@ export default function SettingsScreen() {
 
         <View className="h-[1px] bg-zinc-900" />
 
-        {/* Spotify & Müzik Profilim */}
-        <Pressable
-          onPress={() => router.push("/music-match" as any)}
-          className="flex-row items-center justify-between rounded-2xl border border-emerald-500/35 bg-emerald-950/20 p-4 active:bg-emerald-950/35"
-        >
-          <View className="flex-row items-center gap-3 flex-1 min-w-0 pr-2">
-            <View
-              className="h-10 w-10 items-center justify-center rounded-xl"
-              style={{ backgroundColor: "rgba(29, 185, 84, 0.18)" }}
-            >
-              <Music size={20} color="#1DB954" />
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text className="text-sm font-bold text-white">
-                {lang === "tr" ? "Spotify Hesabını Bağla" : "Connect Spotify Account"}
-              </Text>
-              <Text className="text-xs text-emerald-300/90 mt-0.5" numberOfLines={1}>
-                {user.spotify_username
-                  ? `🎧 @${user.spotify_username} · Spotify Bağlı`
-                  : lang === "tr"
-                    ? "Spotify kullanıcı adını bağla, müzik zevkine göre eşleş"
-                    : "Link your Spotify username to match by music taste"}
-              </Text>
-            </View>
-          </View>
-          <ChevronRight size={18} color="#34d399" />
-        </Pressable>
-
         {/* Geçmiş Kararlarım (Decision History) */}
         <Pressable
           onPress={() => router.push("/decisions" as any)}
@@ -1203,7 +1173,7 @@ export default function SettingsScreen() {
                 className="flex-1 h-12 items-center justify-center rounded-xl bg-rose-600"
               >
                 {deletingAccount ? (
-                  <ActivityIndicator size="small" color="#ffffff" />
+                  <AppLoader size="xs" accentColor="#ffffff" />
                 ) : (
                   <Text className="text-xs font-black text-white">{t("common.delete")}</Text>
                 )}
@@ -1540,7 +1510,7 @@ export default function SettingsScreen() {
                   className="mb-3 h-12 items-center justify-center rounded-2xl bg-pink-600 active:bg-pink-700"
                 >
                   {savingVibe ? (
-                    <ActivityIndicator color="#ffffff" />
+                    <AppLoader size="xs" accentColor="#ffffff" />
                   ) : (
                     <Text className="font-bold text-white">{t("common.save")}</Text>
                   )}

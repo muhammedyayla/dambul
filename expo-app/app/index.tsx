@@ -5,7 +5,7 @@ import { apiFetch } from "../src/api";
 import { getToken } from "../src/auth";
 import { useUser } from "../src/context/UserContext";
 import { useI18n } from "../src/i18n";
-import { BrandedLoader } from "../src/components/BrandedLoader";
+import { AppLoader } from "../src/components/AppLoader";
 import { profileComplete, type SessionUser } from "../src/types";
 
 export default function IndexScreen() {
@@ -54,5 +54,5 @@ export default function IndexScreen() {
     };
   }, [router, setUser]);
 
-  return <BrandedLoader label={t("common.appName")} subtitle={t("index.loading")} size={92} />;
+  return <AppLoader fullScreen label={t("common.appName")} subtitle={t("index.loading")} size="xl" />;
 }

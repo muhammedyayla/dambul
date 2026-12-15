@@ -13,9 +13,3 @@ google_oauth_client_secret=GOCSPX-xxx
 # Vercel Blob (yoksa yükleme yerel uploads/ klasörüne düşer)
 # BLOB_READ_WRITE_TOKEN=
 # PUBLIC_API_URL=http://localhost:3001
-# Gerçek Spotify Web API OAuth (Şu An Dinlenen + Son Dinlenenler + Top Sanatçılar)
-# Spotify Developer Dashboard: https://developer.spotify.com/dashboard
-# Redirect URI olarak ekleyin: http://localhost:3001/api/spotify/callback
-# SPOTIFY_CLIENT_ID=
-# SPOTIFY_CLIENT_SECRET=
-# SPOTIFY_REDIRECT_URI=http://localhost:3001/api/spotify/callback

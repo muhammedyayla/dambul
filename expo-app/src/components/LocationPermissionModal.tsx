@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { View, Text, Modal, Pressable, ActivityIndicator, Platform } from "react-native";
+import { View, Text, Modal, Pressable, Platform } from "react-native";
+import { AppLoader } from "./AppLoader";
 import { MapPin, ShieldCheck, X } from "lucide-react-native";
 import * as Location from "expo-location";
 import { apiPatch } from "../api";
@@ -150,7 +151,7 @@ export function LocationPermissionModal({ visible, onClose, onLocationUpdated }:
             className="h-12 items-center justify-center rounded-2xl bg-[#FF007F] active:opacity-90"
           >
             {requesting ? (
-              <ActivityIndicator color="#ffffff" />
+              <AppLoader size="xs" accentColor="#ffffff" />
             ) : (
               <Text className="text-sm font-black text-white">
                 {isTr ? "Konuma İzin Ver" : "Allow Location"}

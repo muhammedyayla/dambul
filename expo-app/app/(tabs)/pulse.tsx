@@ -5,14 +5,13 @@ import {
   ScrollView,
   Pressable,
   Image,
-  ActivityIndicator,
 } from "react-native";
+import { AppLoader } from "../../src/components/AppLoader";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import {
   Sparkles,
   Footprints,
-  Music2,
   Ticket,
   EyeOff,
   Zap,
@@ -31,7 +30,6 @@ import { ProfileCompletionBanner } from "../../src/components/ProfileCompletionB
 type PulseSummary = {
   crossingsPeople: number;
   crossingsMoments: number;
-  musicMatchesCount: number;
   scratchReady: boolean;
   scratchAction: string | null;
   freeNowCount: number;
@@ -155,7 +153,7 @@ export default function PulseHubScreen() {
             <Text className="text-xs text-zinc-400 mt-0.5">
               {isTr
                 ? "Sıradan kaydırmanın ötesinde — gerçek tesadüfler & anlık eşleşmeler"
-                : "Beyond endless swiping — real-life crossings, music & mystery matches"}
+                : "Beyond endless swiping — real-life crossings & mystery matches"}
             </Text>
           </View>
           {user?.role === "admin" ? (
@@ -255,38 +253,6 @@ export default function PulseHubScreen() {
             <ChevronRight size={18} color="#f472b6" />
           </Pressable>
 
-          {/* Spotify & Müzik Ruh İkizi */}
-          <Pressable
-            onPress={() => router.push("/music-match" as any)}
-            className="flex-row items-center justify-between rounded-2xl border border-emerald-500/40 bg-zinc-900/85 p-4 active:bg-zinc-900"
-          >
-            <View className="flex-row items-center gap-3.5 flex-1 pr-2">
-              <View className="h-12 w-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 items-center justify-center">
-                <Music2 size={22} color="#1DB954" />
-              </View>
-              <View className="flex-1">
-                <View className="flex-row items-center gap-2 flex-wrap">
-                  <Text className="text-sm font-black text-white">
-                    {isTr ? "🎵 Spotify & Müzikle Eşleş" : "🎵 Spotify & Music Match"}
-                  </Text>
-                  {(summary?.musicMatchesCount || 0) > 0 ? (
-                    <View className="rounded-full bg-emerald-500/20 px-2 py-0.5">
-                      <Text className="text-[10px] font-black text-emerald-300">
-                        {summary?.musicMatchesCount} {isTr ? "profil" : "profiles"}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-                <Text className="text-xs text-zinc-400 mt-0.5">
-                  {isTr
-                    ? "Spotify kullanıcı adını ve favori şarkını ekle, aynı frekanstakilerle eşleş"
-                    : "Add your Spotify username & song on repeat to match by music taste"}
-                </Text>
-              </View>
-            </View>
-            <ChevronRight size={18} color="#34d399" />
-          </Pressable>
-
           {/* Kör Vibe (Önce Kişilik) */}
           <Pressable
             onPress={() => router.push("/blind-vibe" as any)}
@@ -346,7 +312,7 @@ export default function PulseHubScreen() {
               }`}
             >
               {togglingFree ? (
-                <ActivityIndicator size="small" color="#ffffff" />
+                <AppLoader size="xs" accentColor="#38bdf8" />
               ) : (
                 <Text
                   className={`text-xs font-black ${

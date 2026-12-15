@@ -41,6 +41,7 @@ export type DestinationPin = {
 
 export type DiscoveryMapHandle = {
   flyTo: (lat: number, lng: number, zoomOrDelta?: { zoom?: number; delta?: number }) => void;
+  cinematicFlyToLocation: (lat: number, lng: number, targetZoom?: number) => void;
 };
 
 export type MapCrossingSpot = {
@@ -68,8 +69,6 @@ export type MapCrossing = {
     is_verified: boolean;
     avatar_url: string | null;
     live_vibe: string | null;
-    favorite_song?: string | null;
-    spotify_username?: string | null;
   };
 };
 

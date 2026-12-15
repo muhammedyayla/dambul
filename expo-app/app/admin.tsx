@@ -6,7 +6,6 @@ import {
   TextInput,
   Pressable,
   Image,
-  ActivityIndicator,
   Modal,
   Switch,
   useWindowDimensions,
@@ -39,7 +38,6 @@ import {
   Heart,
   AlertTriangle,
   Compass,
-  Music,
   Ticket,
   EyeOff,
   Zap,
@@ -52,6 +50,7 @@ import { useI18n } from "../src/i18n";
 import { optimizeImageUrl } from "../src/lib/imageUrl";
 import { formatRelativeTime } from "../src/lib/time";
 import { LanguagePickerModal } from "../src/components/LanguagePickerModal";
+import { AppLoader } from "../src/components/AppLoader";
 import type { PublicAppConfig } from "../src/types";
 
 type AdminTab = "overview" | "users" | "messages" | "data" | "vibes" | "reports" | "settings";
@@ -111,7 +110,6 @@ type StatsPayload = {
   featureStats?: {
     totalCrossings: number;
     crossingPairs: number;
-    spotifyUsers: number;
     totalScratches: number;
     scratchRevealed: number;
     scratchConnected: number;
@@ -122,7 +120,6 @@ type StatsPayload = {
     avgMessagesPerMatch: number;
   };
   tableCounts?: Record<string, number>;
-  topGenres?: { genre: string; count: number }[];
   topHotspots?: { spot: string; count: number }[];
   demographics?: {
     avgAge: number | null;
@@ -230,16 +227,6 @@ type FeatureDataPayload = {
     user_name: string;
     target_name: string;
     target_city: string | null;
-  }[];
-  spotifyUsers: {
-    id: string;
-    name: string;
-    city: string | null;
-    is_dummy: boolean;
-    spotify_username: string | null;
-    favorite_song: string | null;
-    favorite_artist: string | null;
-    music_genres: string[] | null;
   }[];
   recentBlindAnswers: {
     id: string;
@@ -645,7 +632,7 @@ export default function AdminDashboardScreen() {
   if (checkingAuth) {
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: theme.bg, alignItems: "center", justifyContent: "center" }}>
-        <ActivityIndicator size="large" color="#FF007F" />
+        <AppLoader size="lg" />
       </SafeAreaView>
     );
   }
@@ -1462,7 +1449,7 @@ export default function AdminDashboardScreen() {
                       }}
                     >
                       {sendingBroadcast ? (
-                        <ActivityIndicator size="small" color="#ffffff" />
+                        <AppLoader size="xs" accentColor="#ffffff" />
                       ) : (
                         <Text style={{ color: "#ffffff", fontSize: 12, fontWeight: "900" }}>
                           Yayınla
@@ -1637,7 +1624,7 @@ export default function AdminDashboardScreen() {
                       }}
                     >
                       {busy ? (
-                        <ActivityIndicator size="small" color="#fff" />
+                        <AppLoader size="xs" accentColor="#ffffff" />
                       ) : (
                         <RefreshCw size={14} color="#fff" />
                       )}
@@ -2354,7 +2341,7 @@ export default function AdminDashboardScreen() {
                   }}
                 >
                   {savingSettings ? (
-                    <ActivityIndicator color="#fff" />
+                    <AppLoader size="xs" accentColor="#ffffff" />
                   ) : (
                     <Text style={{ color: "#fff", fontSize: 13, fontWeight: "900" }}>
                       {t("admin.saveSettings")}
@@ -2376,13 +2363,6 @@ export default function AdminDashboardScreen() {
                       sub: `${stats?.featureStats?.crossingPairs ?? 0} ${lang === "tr" ? "benzersiz çift" : "pairs"}`,
                       color: "#22d3ee",
                       icon: Compass,
-                    },
-                    {
-                      label: "Spotify & Müzik",
-                      value: stats?.featureStats?.spotifyUsers ?? 0,
-                      sub: lang === "tr" ? "bağlı müzik profili" : "music profiles",
-                      color: "#1DB954",
-                      icon: Music,
                     },
                     {
                       label: lang === "tr" ? "Günlük Kazı Kazan" : "Daily Scratch",
@@ -2493,60 +2473,8 @@ export default function AdminDashboardScreen() {
                   </View>
                 </View>
 
-                {/* 3. En Popüler Müzik Türleri & Kesişme Noktaları */}
+                {/* 3. En Popüler Kesişme Noktaları */}
                 <View style={{ flexDirection: isDesktop ? "row" : "column", gap: 12 }}>
-                  <View
-                    style={{
-                      flex: 1,
-                      backgroundColor: theme.card,
-                      borderColor: theme.border,
-                      borderWidth: 1,
-                      borderRadius: 20,
-                      padding: 16,
-                      gap: 10,
-                    }}
-                  >
-                    <Text style={{ color: theme.text, fontSize: 14, fontWeight: "900" }}>
-                      🎵 {lang === "tr" ? "En Popüler Müzik Türleri" : "Top Music Genres"}
-                    </Text>
-                    {(stats?.topGenres || []).length === 0 ? (
-                      <Text style={{ color: theme.muted, fontSize: 12 }}>Henüz veri yok.</Text>
-                    ) : (
-                      (stats?.topGenres || []).map((g) => {
-                        const maxG = Math.max(1, ...(stats?.topGenres || []).map((x) => x.count));
-                        return (
-                          <View key={g.genre} style={{ gap: 4 }}>
-                            <View className="flex-row justify-between">
-                              <Text style={{ color: theme.text, fontSize: 12, fontWeight: "700" }}>
-                                {g.genre}
-                              </Text>
-                              <Text style={{ color: "#1DB954", fontSize: 12, fontWeight: "900" }}>
-                                {g.count}
-                              </Text>
-                            </View>
-                            <View
-                              style={{
-                                height: 6,
-                                borderRadius: 99,
-                                backgroundColor: theme.input,
-                                overflow: "hidden",
-                              }}
-                            >
-                              <View
-                                style={{
-                                  height: "100%",
-                                  width: `${Math.max(8, Math.round((g.count / maxG) * 100))}%`,
-                                  backgroundColor: "#1DB954",
-                                  borderRadius: 99,
-                                }}
-                              />
-                            </View>
-                          </View>
-                        );
-                      })
-                    )}
-                  </View>
-
                   <View
                     style={{
                       flex: 1,
@@ -2732,48 +2660,7 @@ export default function AdminDashboardScreen() {
                   )}
                 </View>
 
-                {/* 6. Spotify & Favori Şarkı Profilleri */}
-                <View
-                  style={{
-                    backgroundColor: theme.card,
-                    borderColor: theme.border,
-                    borderWidth: 1,
-                    borderRadius: 20,
-                    padding: 16,
-                    gap: 10,
-                  }}
-                >
-                  <Text style={{ color: theme.text, fontSize: 14, fontWeight: "900" }}>
-                    🎧 {lang === "tr" ? "Spotify & Favori Şarkı Kullanıcıları" : "Spotify & Music Profiles"}
-                  </Text>
-                  {(featureData?.spotifyUsers || []).slice(0, 12).map((su) => (
-                    <View
-                      key={su.id}
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        paddingVertical: 8,
-                        borderBottomWidth: 1,
-                        borderBottomColor: theme.border,
-                      }}
-                    >
-                      <View style={{ flex: 1, paddingRight: 8 }}>
-                        <Text style={{ color: theme.text, fontSize: 13, fontWeight: "800" }}>
-                          {su.name} {su.spotify_username ? `(@${su.spotify_username})` : ""}
-                        </Text>
-                        <Text style={{ color: theme.sub, fontSize: 11, marginTop: 2 }}>
-                          🎵 {su.favorite_song || "-"} {su.favorite_artist ? `· ${su.favorite_artist}` : ""}
-                        </Text>
-                      </View>
-                      <Text style={{ color: "#1DB954", fontSize: 11, fontWeight: "800" }}>
-                        {(su.music_genres || []).slice(0, 2).join(", ")}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-
-                {/* 7. Son Kör Vibe Yanıtları */}
+                {/* 6. Son Kör Vibe Yanıtları */}
                 <View
                   style={{
                     backgroundColor: theme.card,
@@ -2869,7 +2756,9 @@ export default function AdminDashboardScreen() {
                 </View>
 
                 {loadingThreads ? (
-                  <ActivityIndicator color="#FF007F" style={{ marginVertical: 30 }} />
+                  <View style={{ paddingVertical: 36, alignItems: "center" }}>
+                    <AppLoader size="md" />
+                  </View>
                 ) : threadsList.length === 0 ? (
                   <View
                     style={{
@@ -3011,7 +2900,7 @@ export default function AdminDashboardScreen() {
 
             {loadingThreadDetail ? (
               <View style={{ padding: 40, alignItems: "center" }}>
-                <ActivityIndicator size="large" color="#FF007F" />
+                <AppLoader size="md" />
               </View>
             ) : (
               <ScrollView contentContainerStyle={{ padding: 14, gap: 10 }}>
@@ -3201,7 +3090,7 @@ export default function AdminDashboardScreen() {
                 }}
               >
                 {savingUser ? (
-                  <ActivityIndicator color="#fff" />
+                  <AppLoader size="xs" accentColor="#ffffff" />
                 ) : (
                   <Text style={{ color: "#fff", fontWeight: "900", fontSize: 14 }}>
                     {t("common.save")}

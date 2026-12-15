@@ -7,7 +7,6 @@ import {
   Image,
   Modal,
   TextInput,
-  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   RefreshControl,
@@ -20,7 +19,7 @@ import { useUser } from "../../src/context/UserContext";
 import { useI18n } from "../../src/i18n";
 import { formatRelativeTime } from "../../src/lib/time";
 import { openProfile } from "../../src/lib/openProfile";
-import { ListRowSkeleton } from "../../src/components/Skeleton";
+import { AppLoader } from "../../src/components/AppLoader";
 
 type Post = {
   id: string;
@@ -131,7 +130,9 @@ export default function VibeFeedScreen() {
       </View>
 
       {loading ? (
-        <ListRowSkeleton count={6} />
+        <View className="flex-1 items-center justify-center">
+          <AppLoader size="lg" />
+        </View>
       ) : (
         <FlatList
           data={posts}
@@ -327,7 +328,7 @@ export default function VibeFeedScreen() {
                 }`}
               >
                 {posting ? (
-                  <ActivityIndicator color="#ffffff" />
+                  <AppLoader size="xs" accentColor="#ffffff" />
                 ) : (
                   <Text className="text-base font-black text-white">{t("vibe.share")}</Text>
                 )}

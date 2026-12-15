@@ -4,7 +4,6 @@ import {
   Text,
   Image,
   Pressable,
-  ActivityIndicator,
   FlatList,
   TextInput,
   KeyboardAvoidingView,
@@ -27,6 +26,7 @@ import { useI18n } from "../../src/i18n";
 import { openProfile } from "../../src/lib/openProfile";
 import { optimizeImageUrl } from "../../src/lib/imageUrl";
 import { formatRelativeTime } from "../../src/lib/time";
+import { AppLoader } from "../../src/components/AppLoader";
 
 type PostDetail = {
   id: string;
@@ -162,7 +162,7 @@ export default function VibePostDetailScreen() {
   if (loading) {
     return (
       <SafeAreaView className="flex-1 bg-zinc-950 items-center justify-center">
-        <ActivityIndicator size="large" color="#FF007F" />
+        <AppLoader size="lg" />
       </SafeAreaView>
     );
   }
@@ -224,7 +224,7 @@ export default function VibePostDetailScreen() {
               className="h-9 w-9 items-center justify-center rounded-full bg-rose-500/15 border border-rose-500/30"
             >
               {deleting ? (
-                <ActivityIndicator size="small" color="#fb7185" />
+                <AppLoader size="xs" accentColor="#fb7185" />
               ) : (
                 <Trash2 size={16} color="#fb7185" />
               )}
@@ -383,7 +383,7 @@ export default function VibePostDetailScreen() {
             }`}
           >
             {sending ? (
-              <ActivityIndicator size="small" color="#ffffff" />
+              <AppLoader size="xs" accentColor="#34d399" />
             ) : (
               <Send size={17} color="#ffffff" />
             )}

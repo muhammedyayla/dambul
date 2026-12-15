@@ -246,10 +246,6 @@ export async function initSchema(): Promise<void> {
       lifestyle_tags TEXT[],
       favorite_activities TEXT[],
       sports TEXT[],
-      spotify_username TEXT,
-      favorite_song TEXT,
-      favorite_artist TEXT,
-      music_genres TEXT[],
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
@@ -291,6 +287,16 @@ export async function initSchema(): Promise<void> {
       CONSTRAINT path_crossings_ordered CHECK (user_a::text < user_b::text),
       UNIQUE(user_a, user_b)
     );
+    CREATE TABLE IF NOT EXISTS user_location_history (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      lat DOUBLE PRECISION NOT NULL,
+      lng DOUBLE PRECISION NOT NULL,
+      accuracy DOUBLE PRECISION,
+      location_name TEXT,
+      recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
     CREATE TABLE IF NOT EXISTS daily_scratches (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -316,10 +322,6 @@ export async function initSchema(): Promise<void> {
   const migrations = [
     `ALTER TABLE user_photos ADD COLUMN IF NOT EXISTS public_id TEXT`,
     `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS live_vibe TEXT`,
-    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_username TEXT`,
-    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS favorite_song TEXT`,
-    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS favorite_artist TEXT`,
-    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS music_genres TEXT[]`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS free_now_until TIMESTAMPTZ`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS free_now_activity TEXT`,
     `ALTER TABLE vibe_posts ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES users(id) ON DELETE CASCADE`,
@@ -383,18 +385,24 @@ export async function initSchema(): Promise<void> {
     `CREATE INDEX IF NOT EXISTS idx_reports_status ON reports(status)`,
     `CREATE INDEX IF NOT EXISTS idx_path_crossings_a ON path_crossings(user_a, last_crossed_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_path_crossings_b ON path_crossings(user_b, last_crossed_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_ulh_user_time ON user_location_history(user_id, recorded_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_ulh_time_geo ON user_location_history(recorded_at DESC, lat, lng)`,
     `CREATE INDEX IF NOT EXISTS idx_daily_scratches_user ON daily_scratches(user_id, scratch_date DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_blind_vibe_prompt ON blind_vibe_answers(prompt_key, updated_at DESC)`,
-    // Gerçek Spotify Web API (OAuth + Şu An Dinlenen + Son Dinlenenler + Top Sanatçılar)
-    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_id TEXT`,
-    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_display_name TEXT`,
-    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_access_token TEXT`,
-    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_refresh_token TEXT`,
-    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_token_expires_at TIMESTAMPTZ`,
-    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_now_playing JSONB`,
-    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_recent_tracks JSONB DEFAULT '[]'::jsonb`,
-    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_top_artists JSONB DEFAULT '[]'::jsonb`,
-    `ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS spotify_synced_at TIMESTAMPTZ`,
+    // Kaldırılan Spotify entegrasyonu kolonlarını mevcut kullanıcı verilerini bozmadan temizle
+    `ALTER TABLE user_profiles DROP COLUMN IF EXISTS spotify_id`,
+    `ALTER TABLE user_profiles DROP COLUMN IF EXISTS spotify_display_name`,
+    `ALTER TABLE user_profiles DROP COLUMN IF EXISTS spotify_username`,
+    `ALTER TABLE user_profiles DROP COLUMN IF EXISTS spotify_access_token`,
+    `ALTER TABLE user_profiles DROP COLUMN IF EXISTS spotify_refresh_token`,
+    `ALTER TABLE user_profiles DROP COLUMN IF EXISTS spotify_token_expires_at`,
+    `ALTER TABLE user_profiles DROP COLUMN IF EXISTS spotify_now_playing`,
+    `ALTER TABLE user_profiles DROP COLUMN IF EXISTS spotify_recent_tracks`,
+    `ALTER TABLE user_profiles DROP COLUMN IF EXISTS spotify_top_artists`,
+    `ALTER TABLE user_profiles DROP COLUMN IF EXISTS spotify_synced_at`,
+    `ALTER TABLE user_profiles DROP COLUMN IF EXISTS favorite_song`,
+    `ALTER TABLE user_profiles DROP COLUMN IF EXISTS favorite_artist`,
+    `ALTER TABLE user_profiles DROP COLUMN IF EXISTS music_genres`,
   ];
 
   for (const sql of migrations) {
@@ -438,24 +446,9 @@ export async function ensureSuperAdmin(): Promise<void> {
     [OWNER_ADMIN_EMAIL]
   );
 
-  // Mevcut dummy profillere zengin Spotify / Müzik ve Kör Vibe başlangıç verisi ata (eksik olanlar için)
+  // Mevcut dummy profillere Kör Vibe başlangıç verisi ata (eksik olanlar için)
   await backfillUniqueFeatureSeeds();
 }
-
-const SAMPLE_MUSIC_PROFILES = [
-  { spotify: "selin.vibes", song: "Tame Impala - The Less I Know The Better", artist: "Tame Impala", genres: ["Indie Rock", "Alternatif", "Elektronik"] },
-  { spotify: "ece.indie", song: "Arctic Monkeys - Do I Wanna Know?", artist: "Arctic Monkeys", genres: ["Indie Rock", "Türkçe Alternatif", "Rock"] },
-  { spotify: "merve.chill", song: "Mabel Matiz - Antidepresan", artist: "Mabel Matiz", genres: ["Türkçe Pop", "Akustik", "Lo-Fi"] },
-  { spotify: "kaan.nomad", song: "Duman - Senden Daha Güzel", artist: "Duman", genres: ["Türkçe Alternatif", "Rock", "Indie Rock"] },
-  { spotify: "defne.jazz", song: "The Weeknd - Blinding Lights", artist: "The Weeknd", genres: ["R&B", "Caz", "Elektronik"] },
-  { spotify: "cem.cinema", song: "Lana Del Rey - Young and Beautiful", artist: "Lana Del Rey", genres: ["Alternatif", "Lo-Fi", "Caz"] },
-  { spotify: "burak.beats", song: "Fred again.. - Delilah (pull me out of this)", artist: "Fred again..", genres: ["Elektronik", "House", "Lo-Fi"] },
-  { spotify: "melis.sun", song: "Dua Lipa - Levitating", artist: "Dua Lipa", genres: ["Pop", "Türkçe Pop", "R&B"] },
-  { spotify: "irem.paris", song: "Stromae - Alors on danse", artist: "Stromae", genres: ["Elektronik", "Pop", "Caz"] },
-  { spotify: "alperen.dj", song: "RÜFÜS DU SOL - Innerbloom", artist: "RÜFÜS DU SOL", genres: ["Elektronik", "House", "Alternatif"] },
-  { spotify: "buse.art", song: "Yüzyüzeyken Konuşuruz - Dinle Beni Bi'", artist: "Yüzyüzeyken Konuşuruz", genres: ["Türkçe Alternatif", "Indie Rock", "Akustik"] },
-  { spotify: "mert.tempo", song: "Drake - Passionfruit", artist: "Drake", genres: ["Rap / Hip-Hop", "R&B", "House"] },
-];
 
 const SAMPLE_BLIND_ANSWERS: { prompt_key: string; answers: string[] }[] = [
   {
@@ -497,82 +490,7 @@ async function backfillUniqueFeatureSeeds(): Promise<void> {
     );
     if (!dummies.rows.length) return;
 
-    // 1. Spotify & Müzik profilleri (Now Playing + Son Dinlenenler + Top Sanatçılar)
-    const missingMusic = await pool.query(
-      `SELECT u.id
-       FROM users u
-       LEFT JOIN user_profiles p ON p.user_id = u.id
-       WHERE (u.is_dummy = TRUE OR u.google_id LIKE 'seed_user_%')
-         AND (p.favorite_song IS NULL OR p.music_genres IS NULL OR p.spotify_now_playing IS NULL)
-       LIMIT 60`
-    );
-    for (let i = 0; i < missingMusic.rows.length; i++) {
-      const uid = missingMusic.rows[i].id;
-      const sample = SAMPLE_MUSIC_PROFILES[i % SAMPLE_MUSIC_PROFILES.length];
-      const alt1 = SAMPLE_MUSIC_PROFILES[(i + 1) % SAMPLE_MUSIC_PROFILES.length];
-      const alt2 = SAMPLE_MUSIC_PROFILES[(i + 3) % SAMPLE_MUSIC_PROFILES.length];
-      const trackName = sample.song.includes(" - ") ? sample.song.split(" - ").slice(1).join(" - ") : sample.song;
-      const nowPlaying = {
-        track: trackName,
-        artist: sample.artist,
-        isPlaying: i % 2 === 0,
-        playedAt: new Date(Date.now() - (i % 5) * 12 * 60 * 1000).toISOString(),
-      };
-      const recentTracks = [
-        {
-          track: trackName,
-          artist: sample.artist,
-          playedAt: new Date(Date.now() - 8 * 60 * 1000).toISOString(),
-        },
-        {
-          track: alt1.song.includes(" - ") ? alt1.song.split(" - ").slice(1).join(" - ") : alt1.song,
-          artist: alt1.artist,
-          playedAt: new Date(Date.now() - 34 * 60 * 1000).toISOString(),
-        },
-        {
-          track: alt2.song.includes(" - ") ? alt2.song.split(" - ").slice(1).join(" - ") : alt2.song,
-          artist: alt2.artist,
-          playedAt: new Date(Date.now() - 78 * 60 * 1000).toISOString(),
-        },
-      ];
-      const topArtists = [
-        { name: sample.artist, genres: sample.genres },
-        { name: alt1.artist, genres: alt1.genres },
-        { name: alt2.artist, genres: alt2.genres },
-      ];
-      await pool.query(
-        `INSERT INTO user_profiles (
-           user_id, spotify_username, favorite_song, favorite_artist, music_genres,
-           spotify_now_playing, spotify_recent_tracks, spotify_top_artists, spotify_synced_at
-         )
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, NOW())
-         ON CONFLICT (user_id) DO UPDATE
-         SET spotify_username = COALESCE(user_profiles.spotify_username, EXCLUDED.spotify_username),
-             favorite_song = COALESCE(user_profiles.favorite_song, EXCLUDED.favorite_song),
-             favorite_artist = COALESCE(user_profiles.favorite_artist, EXCLUDED.favorite_artist),
-             music_genres = COALESCE(user_profiles.music_genres, EXCLUDED.music_genres),
-             spotify_now_playing = COALESCE(user_profiles.spotify_now_playing, EXCLUDED.spotify_now_playing),
-             spotify_recent_tracks = CASE
-               WHEN user_profiles.spotify_recent_tracks IS NULL OR jsonb_array_length(user_profiles.spotify_recent_tracks) = 0
-               THEN EXCLUDED.spotify_recent_tracks ELSE user_profiles.spotify_recent_tracks END,
-             spotify_top_artists = CASE
-               WHEN user_profiles.spotify_top_artists IS NULL OR jsonb_array_length(user_profiles.spotify_top_artists) = 0
-               THEN EXCLUDED.spotify_top_artists ELSE user_profiles.spotify_top_artists END,
-             spotify_synced_at = COALESCE(user_profiles.spotify_synced_at, NOW())`,
-        [
-          uid,
-          sample.spotify,
-          sample.song,
-          sample.artist,
-          sample.genres,
-          JSON.stringify(nowPlaying),
-          JSON.stringify(recentTracks),
-          JSON.stringify(topArtists),
-        ]
-      );
-    }
-
-    // 2. Kör Vibe (Blind Q&A) cevapları
+    // Kör Vibe (Blind Q&A) cevapları
     const blindCount = await pool.query(`SELECT COUNT(*)::int AS c FROM blind_vibe_answers`);
     if ((blindCount.rows[0]?.c || 0) < 12) {
       for (let i = 0; i < Math.min(18, dummies.rows.length); i++) {

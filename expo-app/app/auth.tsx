@@ -4,7 +4,7 @@ import { apiFetch } from "../src/api";
 import { setToken } from "../src/auth";
 import { useUser } from "../src/context/UserContext";
 import { useI18n } from "../src/i18n";
-import { BrandedLoader } from "../src/components/BrandedLoader";
+import { AppLoader } from "../src/components/AppLoader";
 import { profileComplete, type SessionUser } from "../src/types";
 
 /**
@@ -65,5 +65,5 @@ export default function AuthCallbackScreen() {
     };
   }, [params.token, params.error, router, setUser, showToast, t]);
 
-  return <BrandedLoader label={t("common.appName")} subtitle={t("common.loading")} size={88} />;
+  return <AppLoader fullScreen label={t("common.appName")} subtitle={t("common.loading")} size="xl" />;
 }

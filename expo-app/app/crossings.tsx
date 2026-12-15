@@ -5,7 +5,8 @@ import {
   FlatList,
   Pressable,
   Image,
-  ActivityIndicator,
+  Platform,
+  Switch,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -20,14 +21,22 @@ import {
   Clock,
   Navigation,
   X as XIcon,
+  Radio,
+  ShieldCheck,
 } from "lucide-react-native";
 import { apiGet, apiPost } from "../src/api";
 import { useUser } from "../src/context/UserContext";
 import { useI18n } from "../src/i18n";
 import { optimizeImageUrl } from "../src/lib/imageUrl";
 import { formatRelativeTime } from "../src/lib/time";
+import {
+  getBackgroundTrackingStatus,
+  startCrossedPathsBackgroundTracking,
+  stopCrossedPathsBackgroundTracking,
+  type BackgroundTrackingStatus,
+} from "../src/lib/backgroundLocation";
 import { LocationPermissionModal } from "../src/components/LocationPermissionModal";
-import { ListRowSkeleton } from "../src/components/Skeleton";
+import { AppLoader } from "../src/components/AppLoader";
 
 type CrossingItem = {
   id: string;
@@ -38,6 +47,7 @@ type CrossingItem = {
   spots: { place: string; lat: number; lng: number; distance_m?: number | null; at: string }[];
   last_crossed_at: string;
   thread_id?: string | null;
+  is_matched?: boolean;
   user: {
     id: string;
     name: string;
@@ -46,8 +56,6 @@ type CrossingItem = {
     is_verified: boolean;
     avatar_url: string | null;
     live_vibe: string | null;
-    favorite_song: string | null;
-    spotify_username?: string | null;
   };
 };
 
@@ -60,6 +68,20 @@ export default function CrossedPathsScreen() {
   const [rows, setRows] = useState<CrossingItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [locModalOpen, setLocModalOpen] = useState(false);
+  const [connectingId, setConnectingId] = useState<string | null>(null);
+  const [bgStatus, setBgStatus] = useState<BackgroundTrackingStatus>({
+    supported: Platform.OS !== "web",
+    foregroundGranted: false,
+    backgroundGranted: false,
+    isRunning: false,
+    optedIn: false,
+  });
+  const [bgBusy, setBgBusy] = useState(false);
+
+  const refreshBgStatus = useCallback(async () => {
+    const st = await getBackgroundTrackingStatus();
+    setBgStatus(st);
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -75,16 +97,68 @@ export default function CrossedPathsScreen() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+    void refreshBgStatus();
+  }, [load, refreshBgStatus]);
 
-  const handleChat = async (targetId: string) => {
+  const handleToggleBackground = async (next: boolean) => {
+    if (bgBusy) return;
+    setBgBusy(true);
     try {
-      const res = await apiPost<{ thread_id: string }>("/api/chat/threads", {
-        other_user_id: targetId,
-      });
-      if (res.thread_id) router.push(`/chat/${res.thread_id}` as any);
+      if (next) {
+        const res = await startCrossedPathsBackgroundTracking({ requestPermissions: true });
+        if (res.ok) {
+          showToast(
+            isTr
+              ? "Arka plan Kesişen Yollar takibi açıldı (pil dostu · 150m / 5 dk)"
+              : "Background Crossed Paths enabled (battery-friendly · 150m / 5m)",
+            "success"
+          );
+        } else if (res.reason === "background_denied") {
+          showToast(
+            isTr
+              ? "Arka plan takibi için cihaz ayarlarından konumu 'Her Zaman' olarak seçmelisin."
+              : "Choose 'Always' location access in device settings for background tracking.",
+            "error"
+          );
+        } else if (res.reason === "foreground_denied") {
+          showToast(
+            isTr ? "Önce konum izni vermelisin." : "Please grant location permission first.",
+            "error"
+          );
+        } else {
+          showToast(
+            res.message || (isTr ? "Arka plan takibi başlatılamadı." : "Could not start tracking."),
+            "error"
+          );
+        }
+      } else {
+        await stopCrossedPathsBackgroundTracking();
+        showToast(
+          isTr ? "Arka plan konum takibi kapatıldı." : "Background location tracking turned off.",
+          "info"
+        );
+      }
+    } finally {
+      await refreshBgStatus();
+      setBgBusy(false);
+    }
+  };
+
+  const handleChat = async (item: CrossingItem) => {
+    if (connectingId) return;
+    setConnectingId(item.id);
+    try {
+      const res = await apiPost<{ ok: boolean; matched: boolean; thread_id: string }>(
+        `/api/crossings/${item.id}/connect`,
+        {}
+      );
+      if (res.thread_id) {
+        router.push(`/chat/${res.thread_id}` as any);
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Error", "error");
+    } finally {
+      setConnectingId(null);
     }
   };
 
@@ -132,14 +206,71 @@ export default function CrossedPathsScreen() {
       </View>
 
       {loading ? (
-        <View className="pt-4">
-          <ListRowSkeleton count={5} />
+        <View className="flex-1 items-center justify-center">
+          <AppLoader size="lg" />
         </View>
       ) : (
         <FlatList
           data={rows}
           keyExtractor={(item) => item.id}
           contentContainerStyle={{ padding: 14, paddingBottom: 40, gap: 12 }}
+          ListHeaderComponent={
+            <View className="rounded-3xl border border-zinc-800/90 bg-zinc-900/80 p-4 gap-2.5">
+              <View className="flex-row items-center justify-between gap-3">
+                <View className="flex-row items-center gap-2.5 flex-1 min-w-0">
+                  <View
+                    className={`h-10 w-10 rounded-2xl items-center justify-center border ${
+                      bgStatus.isRunning
+                        ? "bg-emerald-500/15 border-emerald-500/40"
+                        : "bg-pink-500/15 border-pink-500/35"
+                    }`}
+                  >
+                    <Radio size={18} color={bgStatus.isRunning ? "#34d399" : "#FF007F"} />
+                  </View>
+                  <View className="flex-1 min-w-0">
+                    <View className="flex-row items-center gap-2">
+                      <Text className="text-xs font-black text-white" numberOfLines={1}>
+                        {isTr ? "Pil Dostu Arka Plan Takibi" : "Battery-Friendly Background Tracking"}
+                      </Text>
+                      {bgStatus.isRunning ? (
+                        <View className="rounded-full bg-emerald-500/20 px-2 py-0.5">
+                          <Text className="text-[9px] font-black text-emerald-300">
+                            {isTr ? "AKTİF" : "LIVE"}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text className="text-[11px] text-zinc-400 mt-0.5 leading-4">
+                      {Platform.OS === "web"
+                        ? isTr
+                          ? "Arka plan GPS takibi iOS/Android uygulamasında çalışır. Web'de 'Tara' ile anlık konum paylaşabilirsin."
+                          : "Background GPS tracking runs in iOS/Android builds. Use 'Scan' on web."
+                        : isTr
+                          ? "150m hareket / 5 dk aralıkla gerçek kesişimleri (250m · ±60 dk) otomatik yakalar."
+                          : "Detects real intersections (250m · ±60m) every 150m / 5 min without draining battery."}
+                    </Text>
+                  </View>
+                </View>
+                {Platform.OS !== "web" ? (
+                  <Switch
+                    value={bgStatus.isRunning}
+                    disabled={bgBusy}
+                    onValueChange={(v) => void handleToggleBackground(v)}
+                    trackColor={{ false: "#27272a", true: "#FF007F" }}
+                    thumbColor="#ffffff"
+                  />
+                ) : null}
+              </View>
+              <View className="flex-row items-center gap-1.5 rounded-xl bg-zinc-950/80 border border-zinc-800/70 px-3 py-2">
+                <ShieldCheck size={13} color="#34d399" />
+                <Text className="text-[10px] text-zinc-400 flex-1">
+                  {isTr
+                    ? "Konum izlerin 7 gün sonra otomatik silinir; tam adresin asla diğer kullanıcılara gösterilmez."
+                    : "Location breadcrumbs auto-expire after 7 days; exact addresses are never revealed."}
+                </Text>
+              </View>
+            </View>
+          }
           ListEmptyComponent={
             <View className="py-20 items-center px-6">
               <View className="h-16 w-16 rounded-full bg-pink-500/15 border border-pink-500/35 items-center justify-center mb-4">
@@ -304,12 +435,19 @@ export default function CrossedPathsScreen() {
                     </Text>
                   </Pressable>
                   <Pressable
-                    onPress={() => void handleChat(item.user.id)}
+                    onPress={() => void handleChat(item)}
+                    disabled={connectingId === item.id}
                     className="flex-1 h-10 flex-row items-center justify-center gap-1.5 rounded-xl bg-[#FF007F]"
                   >
                     <MessageCircle size={14} color="#ffffff" />
                     <Text className="text-xs font-black text-white">
-                      {isTr ? "Mesaj At" : "Message"}
+                      {item.thread_id || item.is_matched
+                        ? isTr
+                          ? "Sohbete Git"
+                          : "Open Chat"
+                        : isTr
+                          ? "Eşleş & Mesaj At"
+                          : "Match & Message"}
                     </Text>
                   </Pressable>
                 </View>

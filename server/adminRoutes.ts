@@ -42,12 +42,10 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
         dailyVibesRes,
         recentUsersRes,
         crossingsAgg,
-        spotifyAgg,
         scratchAgg,
         blindAgg,
         freeNowAgg,
         tableCountsRes,
-        topGenresRes,
         topHotspotsRes,
         demographicsAgg,
         ageBucketsRes,
@@ -150,11 +148,6 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
           FROM path_crossings
         `),
         pool.query(`
-          SELECT COUNT(*)::int AS spotify_users
-          FROM user_profiles
-          WHERE COALESCE(TRIM(spotify_username), '') != '' OR COALESCE(TRIM(favorite_song), '') != ''
-        `),
-        pool.query(`
           SELECT
             COUNT(*)::int AS total_scratches,
             COUNT(*) FILTER (WHERE revealed = TRUE)::int AS scratch_revealed,
@@ -181,13 +174,6 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
             (SELECT COUNT(*)::int FROM blind_vibe_answers) AS blind_vibe_answers,
             (SELECT COUNT(*)::int FROM reports) AS reports,
             (SELECT COUNT(*)::int FROM notifications) AS notifications
-        `),
-        pool.query(`
-          SELECT genre, COUNT(*)::int AS count
-          FROM user_profiles, unnest(COALESCE(music_genres, ARRAY[]::TEXT[])) AS genre
-          GROUP BY genre
-          ORDER BY count DESC
-          LIMIT 8
         `),
         pool.query(`
           SELECT COALESCE(NULLIF(TRIM(last_location_name), ''), 'İstanbul') AS spot,
@@ -252,7 +238,6 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
       const vm = vibeMsgsAgg.rows[0];
       const gen = genderRes.rows[0];
       const cr = crossingsAgg.rows[0];
-      const sp = spotifyAgg.rows[0];
       const sc = scratchAgg.rows[0];
       const bl = blindAgg.rows[0];
       const fn = freeNowAgg.rows[0];
@@ -294,7 +279,6 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
         featureStats: {
           totalCrossings: cr.total_crossings || 0,
           crossingPairs: cr.crossing_pairs || 0,
-          spotifyUsers: sp.spotify_users || 0,
           totalScratches: sc.total_scratches || 0,
           scratchRevealed: sc.scratch_revealed || 0,
           scratchConnected: sc.scratch_connected || 0,
@@ -305,7 +289,6 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
           avgMessagesPerMatch,
         },
         tableCounts: tableCountsRes.rows[0] || {},
-        topGenres: topGenresRes.rows,
         topHotspots: topHotspotsRes.rows,
         demographics: {
           avgAge: demographicsAgg.rows[0]?.avg_age ?? null,
@@ -347,10 +330,10 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
     }
   });
 
-  // Derin Veri & Özellik Kayıtları (Kesişen Yollar, Kazı Kazan, Spotify, Kör Vibe)
+  // Derin Veri & Özellik Kayıtları (Kesişen Yollar, Kazı Kazan, Kör Vibe)
   router.get("/feature-data", requireAdmin, async (_req, res) => {
     try {
-      const [recentCrossingsRes, recentScratchesRes, spotifyUsersRes, recentBlindRes] =
+      const [recentCrossingsRes, recentScratchesRes, recentBlindRes] =
         await Promise.all([
           pool.query(`
             SELECT pc.id, pc.crossing_count, pc.last_location_name, pc.last_crossed_at,
@@ -372,15 +355,6 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
             LIMIT 25
           `),
           pool.query(`
-            SELECT u.id, u.name, u.city, u.is_dummy,
-                   p.spotify_username, p.favorite_song, p.favorite_artist, p.music_genres
-            FROM users u
-            JOIN user_profiles p ON p.user_id = u.id
-            WHERE COALESCE(TRIM(p.spotify_username), '') != '' OR COALESCE(TRIM(p.favorite_song), '') != ''
-            ORDER BY u.is_dummy ASC, u.last_active_at DESC
-            LIMIT 25
-          `),
-          pool.query(`
             SELECT b.id, b.prompt_key, b.answer_text, b.created_at,
                    u.name AS user_name, u.city AS user_city
             FROM blind_vibe_answers b
@@ -393,7 +367,6 @@ export function createAdminRouter({ signToken, requireAdmin, publicUser }: Admin
       res.json({
         recentCrossings: recentCrossingsRes.rows,
         recentScratches: recentScratchesRes.rows,
-        spotifyUsers: spotifyUsersRes.rows,
         recentBlindAnswers: recentBlindRes.rows,
       });
     } catch (e) {

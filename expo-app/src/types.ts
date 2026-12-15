@@ -49,10 +49,6 @@ export type SessionUser = {
   lifestyle_tags?: string[] | null;
   favorite_activities?: string[] | null;
   sports?: string[] | null;
-  spotify_username?: string | null;
-  favorite_song?: string | null;
-  favorite_artist?: string | null;
-  music_genres?: string[] | null;
   free_now_until?: string | null;
   free_now_activity?: string | null;
 };

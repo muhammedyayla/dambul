@@ -5,6 +5,10 @@ import { CheckCircle2, AlertCircle, Info, X } from "lucide-react-native";
 import { apiGet, ApiError } from "../api";
 import { clearToken } from "../auth";
 import {
+  ensureCrossedPathsTrackingIfPermitted,
+  stopCrossedPathsBackgroundTracking,
+} from "../lib/backgroundLocation";
+import {
   DEFAULT_PUBLIC_CONFIG,
   type PublicAppConfig,
   type SessionUser,
@@ -136,6 +140,7 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
   }, [refreshUnreadChat]);
 
   const clearUser = useCallback(async () => {
+    await stopCrossedPathsBackgroundTracking();
     await clearToken();
     setUser(null);
     prevUnreadRef.current = null;
@@ -150,9 +155,10 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
     };
   }, [refreshConfig]);
 
-  // Oturum açıkken okunmamış mesaj (+1) rozetini arka planda canlı tut
+  // Oturum açıkken okunmamış mesaj (+1) rozetini canlı tut ve izinliyse arka plan Kesişen Yollar takibini başlat
   useEffect(() => {
     if (!user?.id) return;
+    void ensureCrossedPathsTrackingIfPermitted();
     void refreshUnreadChat({ notify: false });
     const timer = setInterval(() => {
       void refreshUnreadChat({ notify: true });

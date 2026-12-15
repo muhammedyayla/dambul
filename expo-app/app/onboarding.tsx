@@ -6,10 +6,10 @@ import {
   ScrollView,
   Pressable,
   Image,
-  ActivityIndicator,
   Alert,
   Animated,
 } from "react-native";
+import { AppLoader } from "../src/components/AppLoader";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
@@ -21,7 +21,6 @@ import {
   ChevronRight,
   ChevronLeft,
   Sparkles,
-  Disc3,
   Heart,
   Sliders,
   User as UserIcon,
@@ -54,21 +53,6 @@ const POPULAR_CITIES = [
   { label: "Eskişehir", lat: 39.7767, lng: 30.5206 },
 ];
 
-const MUSIC_GENRES = [
-  "Türkçe Pop",
-  "Türkçe Alternatif",
-  "Indie Rock",
-  "Elektronik",
-  "Rap / Hip-Hop",
-  "R&B",
-  "Rock",
-  "House",
-  "Lo-Fi",
-  "Caz",
-  "Akustik",
-  "Pop",
-];
-
 function ageToBirthDate(age: number): string {
   const d = new Date();
   d.setFullYear(d.getFullYear() - age);
@@ -78,7 +62,7 @@ function ageToBirthDate(age: number): string {
   return `${y}-${m}-${day}`;
 }
 
-const TOTAL_STEPS = 4;
+const TOTAL_STEPS = 3;
 
 export default function OnboardingScreen() {
   const router = useRouter();
@@ -131,10 +115,6 @@ export default function OnboardingScreen() {
   );
   const [pets, setPets] = useState<string | null>(user?.pets || null);
   const [lifestyleTags, setLifestyleTags] = useState<string[]>(user?.lifestyle_tags || []);
-
-  // Step 4 — Spotify Connect (MakroMusic style — no manual song entry!)
-  const [spotifyUsername, setSpotifyUsername] = useState(user?.spotify_username || "");
-  const [musicGenres, setMusicGenres] = useState<string[]>(user?.music_genres || []);
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -235,8 +215,6 @@ export default function OnboardingScreen() {
         uploadedPublicId = uploaded.public_id || undefined;
       }
 
-      const cleanSpotify = spotifyUsername.trim().replace(/^@+/, "");
-
       const payload: Record<string, unknown> = {
         name: name.trim(),
         city: city.trim(),
@@ -264,8 +242,6 @@ export default function OnboardingScreen() {
       if (communicationStyle) payload.communication_style = communicationStyle;
       if (pets) payload.pets = pets;
       if (lifestyleTags.length > 0) payload.lifestyle_tags = lifestyleTags;
-      if (cleanSpotify) payload.spotify_username = cleanSpotify;
-      if (musicGenres.length > 0) payload.music_genres = musicGenres;
 
       await apiPatch("/api/users/me", payload);
 
@@ -290,7 +266,6 @@ export default function OnboardingScreen() {
               gender,
               pref_gender: prefGender,
               avatar_url,
-              spotify_username: cleanSpotify || prev.spotify_username,
             }
           : prev
       );
@@ -319,7 +294,6 @@ export default function OnboardingScreen() {
     { num: 1, title: "Temel Profil", subtitle: "Seni tanıyalım — fotoğraf, yaş, boy ve şehir", icon: UserIcon, color: "#FF007F" },
     { num: 2, title: "Kişilik & Enerji", subtitle: "Parmağınla kaydırarak vibe'ını ayarla", icon: Sliders, color: "#f59e0b" },
     { num: 3, title: "Detaylar & Yaşam", subtitle: "İsteğe bağlı — uyumlu eşleşmeler için", icon: Heart, color: "#a78bfa" },
-    { num: 4, title: "Spotify Eşleşmesi", subtitle: "Şarkı girmene gerek yok, sadece hesabını bağla", icon: Disc3, color: "#1DB954" },
   ][step - 1];
 
   const StepIcon = stepMeta.icon;
@@ -783,86 +757,6 @@ export default function OnboardingScreen() {
             </View>
           )}
 
-          {/* ================= STEP 4: SPOTIFY CONNECT ================= */}
-          {step === 4 && (
-            <View className="gap-5">
-              <View
-                className="rounded-3xl border p-5"
-                style={{
-                  borderColor: "rgba(29, 185, 84, 0.4)",
-                  backgroundColor: "rgba(29, 185, 84, 0.08)",
-                }}
-              >
-                <View className="flex-row items-center gap-3 mb-3">
-                  <View
-                    style={{ backgroundColor: "#1DB954" }}
-                    className="h-12 w-12 rounded-2xl items-center justify-center"
-                  >
-                    <Disc3 size={24} color="#000000" />
-                  </View>
-                  <View className="flex-1">
-                    <Text className="text-base font-black text-white">
-                      Spotify Hesabını Bağla
-                    </Text>
-                    <Text className="text-xs text-emerald-300/90 mt-0.5">
-                      İsteğe bağlı — MakroMusic tarzı otomatik müzik eşleşmesi
-                    </Text>
-                  </View>
-                </View>
-
-                <Text className="text-xs leading-5 text-zinc-300 mb-4">
-                  Manuel şarkı yazmana gerek yok! Spotify kullanıcı adını girmen yeterli; dinlediğin tarza ve Spotify profiline göre seninle aynı frekansta olan kişilerle otomatik eşleşirsin.
-                </Text>
-
-                <Text className="text-[11px] font-black uppercase tracking-wider text-emerald-300 mb-1.5">
-                  Spotify Kullanıcı Adı (Opsiyonel)
-                </Text>
-                <View className="flex-row items-center h-12 rounded-2xl border border-emerald-500/40 bg-zinc-950 px-4">
-                  <Text className="text-base font-black text-emerald-400 mr-1">@</Text>
-                  <TextInput
-                    value={spotifyUsername}
-                    onChangeText={setSpotifyUsername}
-                    placeholder="spotify.kullaniciadin"
-                    placeholderTextColor="#52525b"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    className="flex-1 h-12 text-base font-semibold text-white"
-                  />
-                </View>
-              </View>
-
-              <View className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-4">
-                <Text className="text-[11px] font-black uppercase tracking-wider text-zinc-400 mb-2.5">
-                  Dinlediğin Müzik Türleri ({musicGenres.length}/5)
-                </Text>
-                <View className="flex-row flex-wrap gap-2">
-                  {MUSIC_GENRES.map((g) => {
-                    const active = musicGenres.includes(g);
-                    return (
-                      <Pressable
-                        key={g}
-                        onPress={() => toggleTag(g, musicGenres, setMusicGenres, 5)}
-                        className={`rounded-full px-3.5 py-2 border ${
-                          active
-                            ? "border-emerald-400 bg-emerald-500/20"
-                            : "border-zinc-800 bg-zinc-950"
-                        }`}
-                      >
-                        <Text
-                          className={`text-xs font-bold ${
-                            active ? "text-emerald-200" : "text-zinc-300"
-                          }`}
-                        >
-                          {g}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-            </View>
-          )}
-
           {errorMsg ? (
             <View className="mt-4 rounded-2xl border border-rose-500/40 bg-rose-950/50 px-4 py-3">
               <Text className="text-xs font-bold text-rose-300">{errorMsg}</Text>
@@ -902,7 +796,7 @@ export default function OnboardingScreen() {
             className="h-14 flex-row items-center justify-center gap-2 rounded-2xl active:opacity-90"
           >
             {loading ? (
-              <ActivityIndicator color="#ffffff" />
+              <AppLoader size="xs" accentColor="#ffffff" />
             ) : (
               <>
                 <Sparkles size={18} color="#ffffff" />

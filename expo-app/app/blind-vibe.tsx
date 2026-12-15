@@ -6,7 +6,6 @@ import {
   Pressable,
   Image,
   TextInput,
-  ActivityIndicator,
   ScrollView,
   useWindowDimensions,
 } from "react-native";
@@ -23,7 +22,7 @@ import {
 import { apiGet, apiPost } from "../src/api";
 import { useUser } from "../src/context/UserContext";
 import { useI18n } from "../src/i18n";
-import { ListRowSkeleton } from "../src/components/Skeleton";
+import { AppLoader } from "../src/components/AppLoader";
 
 type PromptDef = {
   key: string;
@@ -229,7 +228,7 @@ export default function BlindVibeScreen() {
               className="h-11 w-11 items-center justify-center rounded-xl bg-violet-600 active:bg-violet-700"
             >
               {saving ? (
-                <ActivityIndicator size="small" color="#ffffff" />
+                <AppLoader size="xs" accentColor="#c4b5fd" />
               ) : (
                 <Send size={16} color="#ffffff" />
               )}
@@ -244,8 +243,8 @@ export default function BlindVibeScreen() {
       ) : null}
 
       {loading ? (
-        <View className="pt-4">
-          <ListRowSkeleton count={4} />
+        <View className="flex-1 items-center justify-center">
+          <AppLoader size="lg" accentColor="#a78bfa" />
         </View>
       ) : (
         <FlatList
@@ -324,7 +323,7 @@ export default function BlindVibeScreen() {
                 className="flex-row items-center justify-center gap-2 rounded-2xl bg-violet-600 px-4 py-2.5 active:bg-violet-700"
               >
                 {unlockingId === item.user_id ? (
-                  <ActivityIndicator size="small" color="#ffffff" />
+                  <AppLoader size="xs" accentColor="#c4b5fd" />
                 ) : (
                   <>
                     <Unlock size={15} color="#ffffff" />

@@ -4,7 +4,6 @@ import {
   Text,
   FlatList,
   Image,
-  ActivityIndicator,
   Pressable,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -17,7 +16,7 @@ import { translateNotificationAction } from "../../src/i18n/profileOptionTransla
 import { formatRelativeTime } from "../../src/lib/time";
 import { openProfile } from "../../src/lib/openProfile";
 import { optimizeImageUrl } from "../../src/lib/imageUrl";
-import { ListRowSkeleton } from "../../src/components/Skeleton";
+import { AppLoader } from "../../src/components/AppLoader";
 
 type NotificationRow = {
   id: string;
@@ -89,7 +88,9 @@ export default function NotificationsScreen() {
       </View>
 
       {loading ? (
-        <ListRowSkeleton count={5} />
+        <View className="flex-1 items-center justify-center">
+          <AppLoader size="lg" />
+        </View>
       ) : (
         <FlatList
           data={rows}
@@ -152,7 +153,7 @@ export default function NotificationsScreen() {
                     }`}
                   >
                     {replyingId === item.actor_id ? (
-                      <ActivityIndicator size="small" color="#c4b5fd" />
+                      <AppLoader size="xs" accentColor="#c4b5fd" />
                     ) : (
                       <>
                         <MessageCircle size={14} color={isWave ? "#c4b5fd" : "#a1a1aa"} />

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
+import { AppLoader } from "../src/components/AppLoader";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Check } from "lucide-react-native";
@@ -75,7 +76,7 @@ export default function GenderScreen() {
           }`}
         >
           {saving ? (
-            <ActivityIndicator color="#ffffff" />
+            <AppLoader size="xs" accentColor="#c4b5fd" />
           ) : (
             <Text className="text-base font-bold text-white">{t("gender.continue")}</Text>
           )}

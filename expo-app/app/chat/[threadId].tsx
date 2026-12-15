@@ -8,10 +8,10 @@ import {
   Image,
   KeyboardAvoidingView,
   Platform,
-  ActivityIndicator,
   Modal,
   Share,
 } from "react-native";
+import { AppLoader } from "../../src/components/AppLoader";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
@@ -240,7 +240,7 @@ export default function ChatThreadScreen() {
       >
         {loading ? (
           <View className="flex-1 items-center justify-center">
-            <ActivityIndicator size="large" color="#8b5cf6" />
+            <AppLoader size="lg" accentColor="#8b5cf6" />
           </View>
         ) : (
           <FlatList
@@ -423,7 +423,7 @@ export default function ChatThreadScreen() {
                 className="mt-1 h-11 items-center justify-center rounded-xl border border-violet-500/50 bg-violet-600/25 active:bg-violet-600/40"
               >
                 {closingThread ? (
-                  <ActivityIndicator size="small" color="#ffffff" />
+                  <AppLoader size="xs" accentColor="#c4b5fd" />
                 ) : (
                   <Text className="text-xs font-black text-violet-200">
                     🕊️ {isTr ? "Nazikçe Veda Et" : "Send Respectful Goodbye"}

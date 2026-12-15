@@ -8,6 +8,7 @@ import React, {
   useState,
 } from "react";
 import { View, StyleSheet } from "react-native";
+import * as Haptics from "expo-haptics";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 
 const NativeWebView = WebView as unknown as React.ComponentType<any>;
@@ -18,6 +19,8 @@ import {
   type MapBounds,
 } from "../lib/mapCluster";
 import { optimizeImageUrl } from "../lib/imageUrl";
+import { MapFlightOverlay, type FlightOverlayState } from "./MapFlightOverlay";
+import { AppLoader } from "./AppLoader";
 import type {
   DiscoveryMapHandle,
   DiscoveryMapProps,
@@ -144,6 +147,42 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
       width: 20px; height: 20px; border-radius: 50%; object-fit: cover;
       border: 1.5px solid #09090b; pointer-events: none;
     }
+    @keyframes dmRadarExpand {
+      0% { transform: scale(0.28); opacity: 0.92; }
+      70% { opacity: 0.35; }
+      100% { transform: scale(2.6); opacity: 0; }
+    }
+    @keyframes dmCoreBeat {
+      0%, 100% { transform: scale(1); box-shadow: 0 0 18px rgba(255, 0, 127, 0.95); }
+      50% { transform: scale(1.22); box-shadow: 0 0 28px rgba(56, 189, 248, 0.95); }
+    }
+    /* Kök MapLibre marker div'i transform animasyonu içermez; tüm animasyon iç sarmalayıcıdadır */
+    .dm-landing-root {
+      width: 72px; height: 72px; pointer-events: none;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .dm-landing-inner {
+      position: relative; width: 72px; height: 72px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .dm-radar-ring {
+      position: absolute; width: 34px; height: 34px; border-radius: 50%;
+      border: 2.5px solid #FF007F; background: rgba(255, 0, 127, 0.14);
+      animation: dmRadarExpand 1.35s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+    }
+    .dm-radar-ring-2 {
+      border-color: #38bdf8; background: rgba(56, 189, 248, 0.1);
+      animation-delay: 0.42s;
+    }
+    .dm-radar-ring-3 {
+      border-color: #c084fc; background: transparent;
+      animation-delay: 0.84s;
+    }
+    .dm-radar-core {
+      position: relative; z-index: 3; width: 16px; height: 16px;
+      border-radius: 50%; background: #FF007F; border: 3px solid #ffffff;
+      animation: dmCoreBeat 1.1s ease-in-out infinite;
+    }
   </style>
 </head>
 <body>
@@ -173,6 +212,138 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
       var fallbackUsed = false;
       var debounceTimer = null;
       var pendingSync = null;
+      var flightTimers = [];
+      var flightSeq = 0;
+      var landingMarker = null;
+
+      function clearFlight(keepLanding) {
+        for (var i = 0; i < flightTimers.length; i++) clearTimeout(flightTimers[i]);
+        flightTimers = [];
+        if (!keepLanding && landingMarker) {
+          landingMarker.remove();
+          landingMarker = null;
+        }
+      }
+
+      function haversineKm(lat1, lng1, lat2, lng2) {
+        var R = 6371;
+        var toRad = function(d) { return (d * Math.PI) / 180; };
+        var dLat = toRad(lat2 - lat1);
+        var dLng = toRad(lng2 - lng1);
+        var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+          Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      }
+
+      function computeBearing(fromLat, fromLng, toLat, toLng) {
+        if (Math.abs(toLat - fromLat) < 1e-6 && Math.abs(toLng - fromLng) < 1e-6) return 35;
+        var toRad = function(d) { return (d * Math.PI) / 180; };
+        var toDeg = function(r) { return (r * 180) / Math.PI; };
+        var phi1 = toRad(fromLat), phi2 = toRad(toLat), lam = toRad(toLng - fromLng);
+        var y = Math.sin(lam) * Math.cos(phi2);
+        var x = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(lam);
+        return (toDeg(Math.atan2(y, x)) + 360) % 360;
+      }
+
+      function runCinematicFlight(lat, lng, targetZoom) {
+        if (!map) return;
+        clearFlight(false);
+        var id = ++flightSeq;
+        var finalZoom = Math.max(4, Math.min(17, targetZoom || 13.5));
+        var c = map.getCenter();
+        var curZoom = map.getZoom();
+        var curBearing = map.getBearing();
+        var distKm = haversineKm(c.lat, c.lng, lat, lng);
+        var bearingDeg = computeBearing(c.lat, c.lng, lat, lng);
+        var isShort = distKm < 2.5 && curZoom >= 10.5;
+
+        var zoomOutMs = isShort ? 280 : 840;
+        var flightDurationMs = isShort ? 660 : 1650;
+        var worldZoom = isShort ? Math.max(9.5, curZoom - 1.6) : (distKm > 150 ? 1.8 : 2.6);
+        var spinBearing = curBearing + (isShort ? 14 : 42);
+        var spinPitch = isShort ? 22 : 44;
+
+        // 1. Aşama: Uzaklaşma ve Dünya Dönüşü (bearing + pitch)
+        postRN({
+          type: "flightPhase",
+          id: id,
+          phase: "zoomout",
+          bearingDeg: bearingDeg,
+          isShort: isShort,
+          flightDurationMs: flightDurationMs
+        });
+        map.easeTo({
+          center: [c.lng, c.lat],
+          zoom: worldZoom,
+          bearing: spinBearing,
+          pitch: spinPitch,
+          duration: zoomOutMs,
+          essential: true
+        });
+
+        // 2. Aşama: Kavisli Uçuş & Yönlü Uçak İkonu
+        flightTimers.push(setTimeout(function() {
+          if (flightSeq !== id) return;
+          postRN({
+            type: "flightPhase",
+            id: id,
+            phase: "flying",
+            bearingDeg: bearingDeg,
+            isShort: isShort,
+            flightDurationMs: flightDurationMs
+          });
+          map.flyTo({
+            center: [lng, lat],
+            zoom: finalZoom,
+            bearing: 0,
+            pitch: 0,
+            curve: isShort ? 1.25 : 1.55,
+            duration: flightDurationMs,
+            essential: true
+          });
+        }, zoomOutMs));
+
+        // 3. Aşama: İniş — Uçak fade-out + Kullanıcı Pininde Radar/Pulse Halkası
+        flightTimers.push(setTimeout(function() {
+          if (flightSeq !== id) return;
+          postRN({
+            type: "flightPhase",
+            id: id,
+            phase: "landing",
+            bearingDeg: bearingDeg,
+            isShort: isShort,
+            flightDurationMs: flightDurationMs
+          });
+        }, zoomOutMs + Math.max(250, flightDurationMs - 260)));
+
+        flightTimers.push(setTimeout(function() {
+          if (flightSeq !== id) return;
+          var root = document.createElement("div");
+          root.className = "dm-landing-root";
+          root.innerHTML =
+            '<div class="dm-landing-inner">' +
+            '<span class="dm-radar-ring"></span>' +
+            '<span class="dm-radar-ring dm-radar-ring-2"></span>' +
+            '<span class="dm-radar-ring dm-radar-ring-3"></span>' +
+            '<span class="dm-radar-core"></span>' +
+            '</div>';
+          landingMarker = new maplibregl.Marker({ element: root, anchor: "center" })
+            .setLngLat([lng, lat])
+            .addTo(map);
+        }, zoomOutMs + flightDurationMs - 80));
+
+        flightTimers.push(setTimeout(function() {
+          if (flightSeq !== id) return;
+          postRN({ type: "flightPhase", id: id, phase: "idle" });
+        }, zoomOutMs + flightDurationMs + 220));
+
+        flightTimers.push(setTimeout(function() {
+          if (landingMarker) {
+            landingMarker.remove();
+            landingMarker = null;
+          }
+        }, zoomOutMs + flightDurationMs + 2550));
+      }
 
       function postRN(obj) {
         try {
@@ -348,11 +519,17 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
           if (msg.type === "sync") {
             syncData(msg.payload);
           } else if (msg.type === "flyTo" && map) {
+            clearFlight(true);
+            postRN({ type: "flightPhase", id: ++flightSeq, phase: "idle" });
             map.easeTo({
               center: [msg.lng, msg.lat],
-              zoom: Math.max(3, Math.min(18, msg.zoom || 13)),
+              zoom: Math.max(2, Math.min(18, msg.zoom || 13)),
+              bearing: 0,
+              pitch: 0,
               duration: 420
             });
+          } else if (msg.type === "cinematicFlyTo" && map) {
+            runCinematicFlight(msg.lat, msg.lng, msg.zoom);
           }
         } catch (e) {}
       }
@@ -371,12 +548,12 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
             style: OPENFREEMAP_STYLE,
             center: [${safeLng}, ${safeLat}],
             zoom: ${safeZoom},
-            minZoom: 3,
+            minZoom: 1.4,
             maxZoom: 18,
             pitchWithRotate: false,
             dragRotate: false,
             touchPitch: false,
-            maxPitch: 0,
+            maxPitch: 55,
             antialias: false,
             fadeDuration: 0,
             renderWorldCopies: false,
@@ -407,6 +584,13 @@ function buildMapHtml(initialLat: number, initialLng: number, initialZoom: numbe
 
         map.on("moveend", function() { emitBounds(false); });
         map.on("zoomend", function() { emitBounds(false); });
+        map.on("dragstart", function() {
+          clearFlight(true);
+          postRN({ type: "flightPhase", id: ++flightSeq, phase: "idle" });
+          if (map.getPitch() > 0 || map.getBearing() !== 0) {
+            map.easeTo({ pitch: 0, bearing: 0, duration: 240 });
+          }
+        });
         map.on("click", function(e) {
           var t = e.originalEvent && e.originalEvent.target;
           if (t && t.closest && t.closest("[data-dambull-pin='1']")) return;
@@ -442,7 +626,9 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
   ) {
     const webViewRef = useRef<any>(null);
     const readyRef = useRef(false);
+    const [mapReady, setMapReady] = useState(false);
     const [bounds, setBounds] = useState<MapBounds | null>(null);
+    const [flightState, setFlightState] = useState<FlightOverlayState | null>(null);
 
     const onUserPressRef = useRef(onUserPress);
     const onVibePressRef = useRef(onVibePress);
@@ -566,6 +752,11 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
             JSON.stringify({ type: "flyTo", lat, lng, zoom })
           );
         },
+        cinematicFlyToLocation(lat, lng, targetZoom = 13.5) {
+          webViewRef.current?.postMessage(
+            JSON.stringify({ type: "cinematicFlyTo", lat, lng, zoom: targetZoom })
+          );
+        },
       }),
       []
     );
@@ -576,6 +767,7 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
           const msg = JSON.parse(event.nativeEvent.data);
           if (msg.type === "ready") {
             readyRef.current = true;
+            setMapReady(true);
             pushSyncToWebView();
           } else if (msg.type === "bounds" && msg.bounds) {
             setBounds(msg.bounds);
@@ -589,6 +781,21 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
             if (found) onCrossingPressRef.current?.(found);
           } else if (msg.type === "mapPress") {
             onMapPressRef.current?.({ lat: msg.lat, lng: msg.lng });
+          } else if (msg.type === "flightPhase") {
+            if (msg.phase === "idle") {
+              setFlightState(null);
+            } else {
+              if (msg.phase === "landing") {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+              }
+              setFlightState({
+                id: Number(msg.id) || Date.now(),
+                phase: msg.phase,
+                bearingDeg: Number(msg.bearingDeg) || 35,
+                isShort: Boolean(msg.isShort),
+                flightDurationMs: Number(msg.flightDurationMs) || 1500,
+              });
+            }
           }
         } catch {
           /* ignore malformed message */
@@ -614,6 +821,8 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
           showsVerticalScrollIndicator={false}
           style={{ flex: 1, backgroundColor: "#09090b" }}
         />
+        <MapFlightOverlay flight={flightState} />
+        {!mapReady ? <AppLoader overlay size="lg" /> : null}
       </View>
     );
   }

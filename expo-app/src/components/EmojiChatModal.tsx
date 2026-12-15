@@ -7,7 +7,6 @@ import {
   Image,
   FlatList,
   TextInput,
-  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
 } from "react-native";
@@ -28,6 +27,7 @@ import { useUser } from "../context/UserContext";
 import { useI18n } from "../i18n";
 import { openProfile } from "../lib/openProfile";
 import { optimizeImageUrl } from "../lib/imageUrl";
+import { AppLoader } from "./AppLoader";
 import { formatRelativeTime } from "../lib/time";
 import type { MapVibe } from "./DiscoveryMap.types";
 
@@ -242,7 +242,7 @@ export function EmojiChatModal({
                   className="h-8 w-8 items-center justify-center rounded-full bg-rose-500/15 border border-rose-500/30"
                 >
                   {deleting ? (
-                    <ActivityIndicator size="small" color="#fb7185" />
+                    <AppLoader size="xs" accentColor="#fb7185" />
                   ) : (
                     <Trash2 size={14} color="#fb7185" />
                   )}
@@ -325,7 +325,7 @@ export function EmojiChatModal({
           {/* Messages */}
           {loading && messages.length === 0 ? (
             <View className="flex-1 items-center justify-center py-12">
-              <ActivityIndicator size="small" color="#34d399" />
+              <AppLoader size="md" accentColor="#34d399" />
             </View>
           ) : (
             <FlatList
@@ -419,7 +419,7 @@ export function EmojiChatModal({
               }`}
             >
               {sending ? (
-                <ActivityIndicator size="small" color="#ffffff" />
+                <AppLoader size="xs" accentColor="#34d399" />
               ) : (
                 <Send size={17} color="#ffffff" />
               )}

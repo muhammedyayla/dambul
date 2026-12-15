@@ -5,7 +5,6 @@ import {
   FlatList,
   Pressable,
   Image,
-  ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -23,7 +22,7 @@ import { useUser } from "../src/context/UserContext";
 import { useI18n } from "../src/i18n";
 import { optimizeImageUrl } from "../src/lib/imageUrl";
 import { formatRelativeTime } from "../src/lib/time";
-import { ListRowSkeleton } from "../src/components/Skeleton";
+import { AppLoader } from "../src/components/AppLoader";
 
 type DecisionRow = {
   target_user_id: string;
@@ -167,8 +166,8 @@ export default function DecisionsHistoryScreen() {
       </View>
 
       {loading ? (
-        <View className="pt-4">
-          <ListRowSkeleton count={6} />
+        <View className="flex-1 items-center justify-center">
+          <AppLoader size="lg" />
         </View>
       ) : (
         <FlatList
@@ -249,7 +248,7 @@ export default function DecisionsHistoryScreen() {
                 {/* Tek Dokunuşla Karar Değiştirme */}
                 <View className="flex-row items-center gap-2 flex-wrap">
                   {isBusy ? (
-                    <ActivityIndicator size="small" color="#FF007F" />
+                    <AppLoader size="xs" accentColor="#FF007F" />
                   ) : (
                     <>
                       {item.type === "pass" ? (

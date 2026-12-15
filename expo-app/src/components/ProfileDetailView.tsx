@@ -5,10 +5,8 @@ import {
   ScrollView,
   Image,
   Pressable,
-  ActivityIndicator,
   Alert,
   Modal,
-  Linking,
 } from "react-native";
 import {
   MapPin,
@@ -30,9 +28,7 @@ import {
   X,
   Heart,
   BadgeCheck,
-  Music,
   Zap,
-  ExternalLink,
 } from "lucide-react-native";
 import { apiPost } from "../api";
 import { useUser } from "../context/UserContext";
@@ -41,6 +37,7 @@ import { translateProfileOption } from "../i18n/profileOptionTranslations";
 import { optimizeImageUrl } from "../lib/imageUrl";
 import { computeVibeCompatibility } from "../lib/vibeCompatibility";
 import { VibeRadarChart } from "./VibeRadarChart";
+import { AppLoader } from "./AppLoader";
 
 export type ProfileDetailUser = {
   id: string;
@@ -83,10 +80,6 @@ export type ProfileDetailUser = {
     spots?: Array<{ location_name: string; crossed_at: string; lat?: number; lng?: number }>;
     last_crossed_at?: string | null;
   } | null;
-  spotify_username?: string | null;
-  favorite_song?: string | null;
-  favorite_artist?: string | null;
-  music_genres?: string[] | null;
   free_now_until?: string | null;
   free_now_activity?: string | null;
 };
@@ -467,63 +460,6 @@ export const ProfileDetailView = React.memo(function ProfileDetailView({
           </View>
         ) : null}
 
-        {/* SPOTIFY & MÜZİK KARTI */}
-        {user.favorite_song || user.favorite_artist || user.spotify_username ? (
-          <View className="rounded-2xl border border-emerald-500/35 bg-emerald-950/20 p-4 gap-2.5">
-            <View className="flex-row items-center justify-between gap-2">
-              <View className="flex-row items-center gap-2.5 flex-1 min-w-0">
-                <View
-                  className="h-10 w-10 items-center justify-center rounded-xl"
-                  style={{ backgroundColor: "rgba(29, 185, 84, 0.2)", borderWidth: 1, borderColor: "rgba(29, 185, 84, 0.5)" }}
-                >
-                  <Music size={19} color="#1DB954" />
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text className="text-[10px] font-black uppercase tracking-wider text-emerald-400">
-                    {lang === "tr" ? "Müzik & Spotify" : "Music & Spotify"}
-                  </Text>
-                  <Text className="text-sm font-black text-white" numberOfLines={1}>
-                    {user.favorite_song || user.favorite_artist || `@${user.spotify_username}`}
-                  </Text>
-                  {user.favorite_song && user.favorite_artist ? (
-                    <Text className="text-xs text-zinc-400" numberOfLines={1}>
-                      {user.favorite_artist}
-                    </Text>
-                  ) : null}
-                </View>
-              </View>
-              {user.spotify_username ? (
-                <Pressable
-                  onPress={() => {
-                    const clean = user.spotify_username!.replace(/^@/, "").trim();
-                    if (clean) {
-                      void Linking.openURL(`https://open.spotify.com/user/${encodeURIComponent(clean)}`);
-                    }
-                  }}
-                  className="flex-row items-center gap-1 rounded-full border border-emerald-500/50 bg-emerald-500/15 px-3 py-1.5"
-                >
-                  <Text className="text-[11px] font-bold text-emerald-300">
-                    @{user.spotify_username.replace(/^@/, "")}
-                  </Text>
-                  <ExternalLink size={11} color="#6ee7b7" />
-                </Pressable>
-              ) : null}
-            </View>
-            {user.music_genres && user.music_genres.length > 0 ? (
-              <View className="flex-row flex-wrap gap-1.5">
-                {user.music_genres.map((g, idx) => (
-                  <View
-                    key={`mg-${idx}`}
-                    className="rounded-full border border-emerald-500/30 bg-zinc-950/60 px-2.5 py-0.5"
-                  >
-                    <Text className="text-[11px] font-semibold text-emerald-200">{g}</Text>
-                  </View>
-                ))}
-              </View>
-            ) : null}
-          </View>
-        ) : null}
-
         {/* 2. BİLGİ BLOĞU 1 */}
         <View className="rounded-2xl border border-zinc-800/80 bg-zinc-900/90 p-4 gap-3.5">
           {user.bio ? (
@@ -810,7 +746,7 @@ export const ProfileDetailView = React.memo(function ProfileDetailView({
                 className="flex-1 h-12 items-center justify-center rounded-xl bg-amber-600"
               >
                 {submittingReport ? (
-                  <ActivityIndicator color="#ffffff" size="small" />
+                  <AppLoader size="xs" accentColor="#ffffff" />
                 ) : (
                   <Text className="text-xs font-black text-white">{t("profile.reportConfirm")}</Text>
                 )}

@@ -7,7 +7,7 @@ import { apiGet, apiPost } from "../../src/api";
 import { useUser } from "../../src/context/UserContext";
 import { useI18n } from "../../src/i18n";
 import { ProfileDetailView, ProfileDetailUser } from "../../src/components/ProfileDetailView";
-import { ProfileCardSkeleton } from "../../src/components/Skeleton";
+import { AppLoader } from "../../src/components/AppLoader";
 
 export default function ProfileScreen() {
   const { userId } = useLocalSearchParams<{ userId?: string }>();
@@ -92,7 +92,9 @@ export default function ProfileScreen() {
           <Text className="text-sm font-bold text-zinc-400">{t("profile.loading")}</Text>
           <View className="w-10" />
         </View>
-        <ProfileCardSkeleton />
+        <View className="flex-1 items-center justify-center">
+          <AppLoader size="lg" />
+        </View>
       </SafeAreaView>
     );
   }

@@ -5,7 +5,6 @@ import {
   Modal,
   Pressable,
   Image,
-  ActivityIndicator,
   PanResponder,
   Animated,
   ScrollView,
@@ -25,6 +24,7 @@ import { pickAndUploadPhoto } from "../upload";
 import { optimizeImageUrl } from "../lib/imageUrl";
 import { useUser } from "../context/UserContext";
 import { useI18n } from "../i18n";
+import { AppLoader } from "./AppLoader";
 import type { SessionUser } from "../types";
 
 export type UserPhoto = {
@@ -272,7 +272,7 @@ export function PhotoManagerModal({ visible, user, onClose, onUpdate }: Props) {
           >
             {loading ? (
               <View className="mb-3 flex-row items-center gap-2">
-                <ActivityIndicator size="small" color="#ec4899" />
+                <AppLoader size="xs" accentColor="#ec4899" />
                 <Text className="text-xs text-zinc-400">{t("common.saving")}</Text>
               </View>
             ) : null}

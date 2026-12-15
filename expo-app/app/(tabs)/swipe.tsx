@@ -17,7 +17,7 @@ import { useUser } from "../../src/context/UserContext";
 import { useI18n } from "../../src/i18n";
 import { optimizeImageUrl } from "../../src/lib/imageUrl";
 import { ProfileDetailView, ProfileDetailUser } from "../../src/components/ProfileDetailView";
-import { ProfileCardSkeleton } from "../../src/components/Skeleton";
+import { AppLoader } from "../../src/components/AppLoader";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const SWIPE_THRESHOLD = 110;
@@ -222,7 +222,9 @@ export default function SwipeScreen() {
       {/* Main Content */}
       <View className="flex-1 px-3 pb-24">
         {loading ? (
-          <ProfileCardSkeleton />
+          <View className="flex-1 items-center justify-center">
+            <AppLoader size="lg" />
+          </View>
         ) : !current ? (
           <View key="state-empty" className="flex-1 items-center justify-center px-6">
             <View className="h-16 w-16 rounded-full bg-zinc-900 border border-zinc-800 items-center justify-center mb-4">

@@ -17,6 +17,13 @@ import {
   type MapBounds,
 } from "../lib/mapCluster";
 import { optimizeImageUrl } from "../lib/imageUrl";
+import {
+  MapFlightOverlay,
+  computeFlightBearingDeg,
+  haversineKmMap,
+  type FlightOverlayState,
+} from "./MapFlightOverlay";
+import { AppLoader } from "./AppLoader";
 import type {
   DiscoveryMapHandle,
   DiscoveryMapProps,
@@ -68,6 +75,66 @@ function injectMapStylesOnce() {
     .dm-cross-marker {
       animation: dmCrossPulse 2.4s infinite ease-in-out;
     }
+    .dm-map-viewport {
+      width: 100%;
+      height: 100%;
+      transition: transform 0.82s cubic-bezier(0.22, 1, 0.36, 1), filter 0.6s ease;
+      transform-origin: center center;
+    }
+    .dm-map-viewport.dm-globe-spin {
+      transform: perspective(1100px) rotateX(15deg) rotateZ(-8deg) scale(1.09);
+      filter: saturate(1.18);
+    }
+    .dm-map-viewport.dm-globe-spin-short {
+      transform: perspective(1100px) rotateX(6deg) rotateZ(-3deg) scale(1.03);
+    }
+    @keyframes dmRadarExpand {
+      0% { transform: scale(0.28); opacity: 0.92; }
+      70% { opacity: 0.35; }
+      100% { transform: scale(2.6); opacity: 0; }
+    }
+    @keyframes dmCoreBeat {
+      0%, 100% { transform: scale(1); box-shadow: 0 0 18px rgba(255, 0, 127, 0.95); }
+      50% { transform: scale(1.22); box-shadow: 0 0 28px rgba(56, 189, 248, 0.95); }
+    }
+    .dm-landing-pin {
+      position: relative;
+      width: 72px;
+      height: 72px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+    }
+    .dm-radar-ring {
+      position: absolute;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 2.5px solid #FF007F;
+      background: rgba(255, 0, 127, 0.14);
+      animation: dmRadarExpand 1.35s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+    }
+    .dm-radar-ring-2 {
+      border-color: #38bdf8;
+      background: rgba(56, 189, 248, 0.1);
+      animation-delay: 0.42s;
+    }
+    .dm-radar-ring-3 {
+      border-color: #c084fc;
+      background: transparent;
+      animation-delay: 0.84s;
+    }
+    .dm-radar-core {
+      position: relative;
+      z-index: 3;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #FF007F;
+      border: 3px solid #ffffff;
+      animation: dmCoreBeat 1.1s ease-in-out infinite;
+    }
   `;
   document.head.appendChild(style);
 }
@@ -99,9 +166,26 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
     const containerRef = useRef<HTMLDivElement | null>(null);
     const mapInstanceRef = useRef<L.Map | null>(null);
     const markersRef = useRef<Map<string, StoredMarker>>(new Map());
+    const landingMarkerRef = useRef<L.Marker | null>(null);
+    const flightTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+    const flightSeqRef = useRef(0);
     const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const lastEmittedRef = useRef<MapBounds | null>(null);
     const [bounds, setBounds] = useState<MapBounds | null>(null);
+    const [mapReady, setMapReady] = useState(false);
+    const [flightState, setFlightState] = useState<FlightOverlayState | null>(null);
+    const [spinClass, setSpinClass] = useState<"" | "dm-globe-spin" | "dm-globe-spin-short">("");
+
+    const clearActiveFlight = useCallback((keepLandingPin = false) => {
+      for (const timer of flightTimersRef.current) clearTimeout(timer);
+      flightTimersRef.current = [];
+      setSpinClass("");
+      setFlightState(null);
+      if (!keepLandingPin && landingMarkerRef.current) {
+        landingMarkerRef.current.remove();
+        landingMarkerRef.current = null;
+      }
+    }, []);
 
     const onUserPressRef = useRef(onUserPress);
     const onVibePressRef = useRef(onVibePress);
@@ -165,25 +249,37 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
 
       const map = L.map(el, {
         center: [initialLat, initialLng],
-        zoom: Math.max(3, Math.min(18, initialZoom)),
-        minZoom: 3,
+        zoom: Math.max(2, Math.min(18, initialZoom)),
+        minZoom: 2,
         maxZoom: 18,
         zoomControl: false,
         attributionControl: false,
         worldCopyJump: false,
       });
 
-      L.tileLayer(CARTO_DARK_TILES, {
+      const tileLayer = L.tileLayer(CARTO_DARK_TILES, {
         subdomains: "abcd",
         maxZoom: 19,
         detectRetina: true,
       }).addTo(map);
+
+      let readyTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+        setMapReady(true);
+      }, 950);
+      tileLayer.once("load", () => {
+        if (readyTimer) {
+          clearTimeout(readyTimer);
+          readyTimer = null;
+        }
+        setMapReady(true);
+      });
 
       mapInstanceRef.current = map;
       syncBoundsFromMap(map, true);
 
       map.on("moveend", () => syncBoundsFromMap(map, false));
       map.on("zoomend", () => syncBoundsFromMap(map, false));
+      map.on("dragstart", () => clearActiveFlight(true));
       map.on("click", (e: L.LeafletMouseEvent) => {
         const origTarget = (e.originalEvent?.target as HTMLElement | null) || null;
         if (origTarget && origTarget.closest("[data-dambull-pin='1']")) return;
@@ -191,6 +287,8 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
       });
 
       return () => {
+        if (readyTimer) clearTimeout(readyTimer);
+        clearActiveFlight(false);
         if (debounceRef.current) clearTimeout(debounceRef.current);
         for (const item of markersRef.current.values()) {
           item.marker.remove();
@@ -216,13 +314,107 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
         flyTo(lat, lng, opts) {
           const map = mapInstanceRef.current;
           if (!map) return;
+          clearActiveFlight(true);
           const zoom = opts?.zoom ?? (opts?.delta ? deltaToZoom(opts.delta) : 13);
-          map.flyTo([lat, lng], Math.max(3, Math.min(18, zoom)), {
+          map.flyTo([lat, lng], Math.max(2, Math.min(18, zoom)), {
             duration: 0.55,
           });
         },
+        cinematicFlyToLocation(lat, lng, targetZoom = 13.5) {
+          const map = mapInstanceRef.current;
+          if (!map || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+          clearActiveFlight(false);
+          const id = ++flightSeqRef.current;
+          const finalZoom = Math.max(4, Math.min(17, targetZoom));
+          const curCenter = map.getCenter();
+          const curZoom = map.getZoom();
+          const distKm = haversineKmMap(curCenter.lat, curCenter.lng, lat, lng);
+          const bearingDeg = computeFlightBearingDeg(curCenter.lat, curCenter.lng, lat, lng);
+          const isShort = distKm < 2.5 && curZoom >= 10.5;
+
+          const zoomOutMs = isShort ? 260 : 800;
+          const flightDurationMs = isShort ? 660 : 1650;
+          const worldZoom = isShort
+            ? Math.max(9.5, curZoom - 1.6)
+            : distKm > 150
+              ? 2.4
+              : 3.3;
+
+          // 1. Aşama: Uzaklaşma ve Dünya Dönüşü
+          setSpinClass(isShort ? "dm-globe-spin-short" : "dm-globe-spin");
+          setFlightState({
+            id,
+            phase: "zoomout",
+            bearingDeg,
+            isShort,
+            flightDurationMs,
+          });
+          map.flyTo([curCenter.lat, curCenter.lng], worldZoom, {
+            duration: zoomOutMs / 1000,
+            easeLinearity: 0.35,
+          });
+
+          // 2. Aşama: Kavisli Uçuş & Yönlü Uçak İkonu
+          const tFlight = setTimeout(() => {
+            if (flightSeqRef.current !== id) return;
+            setSpinClass("");
+            setFlightState({
+              id,
+              phase: "flying",
+              bearingDeg,
+              isShort,
+              flightDurationMs,
+            });
+            map.flyTo([lat, lng], finalZoom, {
+              duration: flightDurationMs / 1000,
+              easeLinearity: isShort ? 0.35 : 0.22,
+            });
+          }, zoomOutMs);
+
+          // 3. Aşama (İniş): Uçak fade-out + Kullanıcı Pininde Radar/Pulse Halkası
+          const tLandingFade = setTimeout(() => {
+            if (flightSeqRef.current !== id) return;
+            setFlightState({
+              id,
+              phase: "landing",
+              bearingDeg,
+              isShort,
+              flightDurationMs,
+            });
+          }, zoomOutMs + Math.max(250, flightDurationMs - 260));
+
+          const tTouchdown = setTimeout(() => {
+            if (flightSeqRef.current !== id) return;
+            const landingIcon = L.divIcon({
+              className: "dm-leaflet-icon",
+              html: `<div class="dm-landing-pin"><span class="dm-radar-ring"></span><span class="dm-radar-ring dm-radar-ring-2"></span><span class="dm-radar-ring dm-radar-ring-3"></span><span class="dm-radar-core"></span></div>`,
+              iconSize: [72, 72],
+              iconAnchor: [36, 36],
+            });
+            landingMarkerRef.current = L.marker([lat, lng], {
+              icon: landingIcon,
+              zIndexOffset: 500,
+              interactive: false,
+            }).addTo(map);
+          }, zoomOutMs + flightDurationMs - 80);
+
+          const tClearPlane = setTimeout(() => {
+            if (flightSeqRef.current !== id) return;
+            setFlightState(null);
+          }, zoomOutMs + flightDurationMs + 220);
+
+          const tClearPulse = setTimeout(() => {
+            if (landingMarkerRef.current) {
+              landingMarkerRef.current.remove();
+              landingMarkerRef.current = null;
+            }
+          }, zoomOutMs + flightDurationMs + 2500);
+
+          flightTimersRef.current = [tFlight, tLandingFade, tTouchdown, tClearPlane, tClearPulse];
+        },
       }),
-      []
+      [clearActiveFlight]
     );
 
     const clusteredUsers = useMemo(() => clusterPoints(users, bounds), [users, bounds]);
@@ -418,7 +610,13 @@ export const DiscoveryMap = forwardRef<DiscoveryMapHandle, DiscoveryMapProps>(
 
     return (
       <View style={styles.root}>
-        <div ref={containerRef} style={webContainerStyle} />
+        <div
+          ref={containerRef}
+          className={`dm-map-viewport ${spinClass}`}
+          style={webContainerStyle}
+        />
+        <MapFlightOverlay flight={flightState} />
+        {!mapReady ? <AppLoader overlay size="lg" /> : null}
       </View>
     );
   }

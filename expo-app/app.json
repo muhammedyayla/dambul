@@ -18,6 +18,11 @@
       "bundleIdentifier": "app.dambull.mobile",
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "Yakınındaki profilleri, mesafe filtresini ve haritadaki canlı emojileri gösterebilmek için yaklaşık konum izni gereklidir.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Uygulama arka plandayken gerçek hayatta yollarının kesiştiği Dambull kullanıcılarını pil dostu şekilde tespit edebilmek için arka plan konum izni gereklidir.",
+        "NSLocationAlwaysUsageDescription": "Kesişen Yollar özelliği için arka plan konum izni gereklidir.",
+        "UIBackgroundModes": [
+          "location"
+        ],
         "NSPhotoLibraryUsageDescription": "Profil fotoğraflarını yüklemek ve düzenlemek için galeri erişimi gereklidir.",
         "NSCameraUsageDescription": "Profil fotoğrafı çekmek için kamera erişimi gereklidir."
       }
@@ -31,6 +36,9 @@
       "permissions": [
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
         "VIBRATE"
       ],
       "predictiveBackGestureEnabled": false
@@ -54,7 +62,12 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Yakınındaki insanları ve haritadaki canlı emojileri görebilmen için konum izni gerekir."
+          "locationWhenInUsePermission": "Yakınındaki insanları ve haritadaki canlı emojileri görebilmen için konum izni gerekir.",
+          "locationAlwaysAndWhenInUsePermission": "Uygulama arka plandayken yollarının kesiştiği kişileri pil dostu şekilde tespit edebilmek için arka plan konum iznine ihtiyaç vardır.",
+          "locationAlwaysPermission": "Kesişen Yollar özelliği için arka plan konum izni gereklidir.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
         }
       ],
       "expo-status-bar",
