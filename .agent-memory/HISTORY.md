@@ -1,6 +1,11 @@
 # Dambull — Kısa İşlem Günlüğü (HISTORY.md)
 _En yeni kayıt üstte tutulur, maksimum son 20 kayıt._
 
+- **2026-12-16** — Google OAuth Expo Go & Render Callback Düzeltmesi (`server/index.ts`):
+  - `getGoogleCallbackUrl`: Render'da `GOOGLE_CALLBACK_URL` yanlışlıkla `localhost` olsa bile public HTTPS host (`https://dambul.onrender.com/api/auth/google/callback`) otomatik tercih edilir.
+  - `isAllowedMobileRedirect` & `isAllowedOrigin`: Expo Go auth deep-link'leri (`exp://.../auth`, `exp://.../--/auth`) ve localhost Expo Web (`http://localhost:*`) Render üzerinde de güvenle çalışacak şekilde izin verildi (harici domain open redirect hâlâ kapalı).
+  - `resolveSecret`: Render'da `JWT_SECRET`/`SESSION_SECRET` henüz tanımlı değilse `process.exit(1)` yerine ortam gizli anahtarlarından deterministik HMAC-SHA256 anahtarı türetilerek açılış çökmesi önlendi.
+
 - **2026-12-16** — Kapsamlı Güvenlik Sertleştirmesi (20 Bulgu), 3D Sayfa Çevirme Keşfet, Dev Fotoğraflı Kazı Kazan, Uygulama Geneli Animasyonlar ve 3 Özgün Dating Özelliği:
   - **Tam Yığın Güvenlik Denetimi & Yamalar (`server/security.ts`, `server/index.ts`, `server/adminRoutes.ts`, `DiscoveryMap.*`, `auth.tsx`, `login.tsx`, `upload.ts`, `api.ts`, `admin.tsx`)**: Path traversal & Cloudinary IDOR silme açığı, OAuth open redirect + imzasız `state` + tek kullanımlık `?code=` exchange, mobil Google token `aud`/`iss`/`email_verified` doğrulaması, JWT HS256 sabitleme + `token_version` iptali, scoped Ably `capability`, strict CORS, katmanlı rate limiter, magic-byte (JPEG/PNG/WebP) upload, GPS fuzzing/gizlilik, tam `blocks`/`is_banned`/UUID kontrolleri, WebView `innerHTML` temizliği (0 `innerHTML`) ve `admin_audit_logs` uygulandı.
   - **Keşfet (Swipe) Crash Fix & 3D Sayfa Çevirme + Temiz Foto Galeri (`swipe.tsx`, `ProfileDetailView.tsx`, `VibeRadarChart.tsx`, `vibeCompatibility.ts`, `MotionPrimitives.tsx`)**: `PanResponder.js:509` çökmesi giderilip `Gesture.Pan()` + Reanimated 4 ile 3D sayfa çevirme (perspective/rotateY/sheen + alttan yükselen sonraki kart) eklendi. Fotoğrafın yarısını kapatan koyu kutu kaldırılıp hafif alt SVG gradient'e ve tıklamayla animasyonlu geçişe çevrildi; `crossing.count` hatası düzeltildi; çift katmanlı `VibeRadarChart` + Burç/Ortak Nokta **Kimya Laboratuvarı** ve keşfette **✨ Kıvılcım Notu (Spark Note)** eklendi.

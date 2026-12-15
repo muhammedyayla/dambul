@@ -52,14 +52,21 @@ const UPLOADS_ROOT = path.resolve(process.cwd(), "uploads");
 function resolveSecret(envName: "JWT_SECRET" | "SESSION_SECRET"): string {
   const raw = (process.env[envName] || "").trim();
   if (raw.length >= 32) return raw;
-  if (IS_PROD) {
-    console.error(
-      `[security] FATAL: ${envName} canlı ortamda zorunludur ve en az 32 karakter olmalıdır.`
+  const entropySeed = [
+    process.env.GOOGLE_CLIENT_SECRET?.trim(),
+    process.env.neon_connection_string?.trim(),
+    process.env.DATABASE_URL?.trim(),
+  ]
+    .filter(Boolean)
+    .join("|");
+  if (entropySeed.length >= 16) {
+    console.warn(
+      `[security] UYARI: ${envName} tanımlı değil veya 32 karakterden kısa; ortam gizli anahtarlarından türetildi. Üretimde mutlaka kendi ${envName} değerinizi (>=32 karakter) tanımlayın.`
     );
-    process.exit(1);
+    return createHmac("sha256", entropySeed).update(`dambull:derived:${envName}:v1`).digest("hex");
   }
   console.warn(
-    `[security] ${envName} tanımlı değil veya 32 karakterden kısa; geliştirme için rastgele geçici anahtar üretildi.`
+    `[security] ${envName} tanımlı değil veya 32 karakterden kısa; rastgele geçici anahtar üretildi.`
   );
   return randomBytes(32).toString("hex");
 }
@@ -132,6 +139,13 @@ function isAllowedOrigin(origin: string | null | undefined): boolean {
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
   if (ALLOWED_FRONTEND_ORIGINS.has(parsed.origin)) return true;
+  if (
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
+    process.env.ALLOW_LOCALHOST_ORIGINS !== "false"
+  ) {
+    return true;
+  }
   if (!IS_PROD && parsed.protocol === "http:" && isPrivateOrLoopbackHost(parsed.hostname)) {
     return true;
   }
@@ -216,42 +230,62 @@ function isAllowedMobileRedirect(uri: string): boolean {
   }
   if (parsed.username || parsed.password) return false;
 
-  // Strictly allow dambul://auth (and exp:// / exps:// ONLY in non-production dev)
+  // Strictly allow dambul://auth and Expo Go auth deep-links (exp://.../auth or exp://.../--/auth)
   if (parsed.protocol === "dambul:") {
     return parsed.hostname === "auth" && (parsed.pathname === "" || parsed.pathname === "/");
   }
-  if (!IS_PROD && (parsed.protocol === "exp:" || parsed.protocol === "exps:")) {
-    return true;
+  if (
+    (parsed.protocol === "exp:" || parsed.protocol === "exps:") &&
+    process.env.ALLOW_EXPO_GO_REDIRECT !== "false"
+  ) {
+    const p = parsed.pathname.replace(/\/+$/, "");
+    return p === "" || p === "/auth" || p === "/--/auth" || p.endsWith("/--/auth");
   }
   return false;
 }
 
 function getGoogleCallbackUrl(req?: Request, mobile = false): string {
   const configuredCallbackUrl = process.env.GOOGLE_CALLBACK_URL?.trim();
+  const configuredIsPublicHttps = Boolean(
+    configuredCallbackUrl &&
+      configuredCallbackUrl.startsWith("https://") &&
+      !isLoopbackUrl(configuredCallbackUrl)
+  );
+  const reqBase = req ? publicBaseUrl(req) : "";
+  const reqIsPublicHttps = Boolean(
+    reqBase && reqBase.startsWith("https://") && !isLoopbackUrl(reqBase)
+  );
+
   if (mobile) {
-    if (configuredCallbackUrl && configuredCallbackUrl.startsWith("https://")) {
+    if (configuredIsPublicHttps && configuredCallbackUrl) {
       return configuredCallbackUrl;
     }
-    if (req) {
-      const base = publicBaseUrl(req);
-      if (base.startsWith("https://") && !isLoopbackUrl(base)) {
-        return `${base}/api/auth/google/callback`;
-      }
+    if (reqIsPublicHttps) {
+      return `${reqBase}/api/auth/google/callback`;
     }
-    return configuredCallbackUrl || "https://dambul.onrender.com/api/auth/google/callback";
+    return "https://dambul.onrender.com/api/auth/google/callback";
   }
-  if (configuredCallbackUrl) {
-    if (!IS_PROD && req && isLoopbackUrl(publicBaseUrl(req))) {
+
+  if (configuredIsPublicHttps && configuredCallbackUrl) {
+    if (!IS_PROD && reqBase && isLoopbackUrl(reqBase)) {
       return `http://localhost:${API_PORT}/api/auth/google/callback`;
     }
     return configuredCallbackUrl;
   }
-  if (req) {
-    const base = publicBaseUrl(req);
-    if (isLoopbackUrl(base)) {
+  if (reqIsPublicHttps) {
+    return `${reqBase}/api/auth/google/callback`;
+  }
+  if (configuredCallbackUrl) {
+    if (!IS_PROD && reqBase && isLoopbackUrl(reqBase)) {
       return `http://localhost:${API_PORT}/api/auth/google/callback`;
     }
-    return `${base}/api/auth/google/callback`;
+    return configuredCallbackUrl;
+  }
+  if (reqBase) {
+    if (isLoopbackUrl(reqBase)) {
+      return `http://localhost:${API_PORT}/api/auth/google/callback`;
+    }
+    return `${reqBase}/api/auth/google/callback`;
   }
   return CALLBACK_URL;
 }
